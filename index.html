@@ -133,8 +133,8 @@ catch(esmError){
  }
 }
 'use strict';
-const SUPABASE_URL='https://fiitgpjqnvydugjfuaxt.supabase.co';
-const SUPABASE_PUBLISHABLE_KEY='sb_publishable_a0gqWqc1VF4MAxZ1iS99Fw_mvFvMs_u';
+const SUPABASE_URL='https://rbaospucwbuarnfofeep.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY='sb_publishable_5CXIWn6TjRZccXHr1z3iEQ_XsU7JyZw';
 const supabase=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
 let currencyCode='BRL';const $=id=>document.getElementById(id),cash=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:currencyCode}).format(Number(n)||0);
 const localDate=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
