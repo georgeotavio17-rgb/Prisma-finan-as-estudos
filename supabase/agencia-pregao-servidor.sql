@@ -1,0 +1,270 @@
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+create schema if not exists agencia_private;
+revoke all on schema agencia_private from public, anon, authenticated;
+
+create table public.prisma_agencia_pregoes (
+  day date primary key,
+  started_at timestamptz not null,
+  last_quote_at timestamptz not null,
+  finished_at timestamptz,
+  samples integer not null default 0
+);
+create table public.prisma_agencia_agentes (
+  day date not null references public.prisma_agencia_pregoes(day),
+  strategy text not null check (strategy in ('trend', 'filtered')),
+  cash bigint not null default 1000000 check (cash >= 0),
+  equity bigint not null default 1000000,
+  peak bigint not null default 1000000,
+  drawdown bigint not null default 0,
+  closed integer not null default 0,
+  wins integer not null default 0,
+  position_code text,
+  cost bigint,
+  pending_code text,
+  pending_side text check (pending_side in ('Compra', 'Venda')),
+  pending_time timestamptz,
+  pending_price bigint,
+  last_action text,
+  primary key (day, strategy)
+);
+create table public.prisma_agencia_diario (
+  id bigint generated always as identity primary key,
+  day date not null,
+  strategy text not null,
+  quote_at timestamptz not null,
+  message text not null,
+  foreign key (day, strategy) references public.prisma_agencia_agentes(day, strategy)
+);
+create index on public.prisma_agencia_diario (day, id desc);
+
+alter table public.prisma_agencia_pregoes enable row level security;
+alter table public.prisma_agencia_agentes enable row level security;
+alter table public.prisma_agencia_diario enable row level security;
+revoke all on public.prisma_agencia_pregoes, public.prisma_agencia_agentes, public.prisma_agencia_diario from public, anon, authenticated;
+grant select on public.prisma_agencia_pregoes, public.prisma_agencia_agentes, public.prisma_agencia_diario to authenticated;
+-- Shared DEV simulation, containing market data and fictitious balances only.
+create policy "read simulated sessions" on public.prisma_agencia_pregoes for select to authenticated using (true);
+create policy "read simulated agents" on public.prisma_agencia_agentes for select to authenticated using (true);
+create policy "read simulated diary" on public.prisma_agencia_diario for select to authenticated using (true);
+
+create table agencia_private.feed (
+  singleton boolean primary key check (singleton),
+  request_id bigint,
+  requested_at timestamptz
+);
+insert into agencia_private.feed(singleton) values (true);
+create table agencia_private.quotes (
+  code text not null,
+  ts timestamptz not null,
+  price bigint not null,
+  opening bigint,
+  primary key(code, ts)
+);
+
+create function agencia_private.apply_quotes(payload jsonb, observed_at timestamptz)
+returns void language plpgsql set search_path = '' as $$
+declare
+  local_clock timestamp := observed_at at time zone 'America/Sao_Paulo';
+  session_day date := local_clock::date;
+  item jsonb;
+  quote_code text;
+  quote_time timestamptz;
+  quote_price bigint;
+  opening bigint;
+  fresh_codes text[] := array[]::text[];
+  sample_total integer := 0;
+  newest timestamptz;
+  agent public.prisma_agencia_agentes%rowtype;
+  quote agencia_private.quotes%rowtype;
+  signal agencia_private.quotes%rowtype;
+  candidate record;
+  marks bigint[];
+  gross bigint;
+  charge bigint;
+  proceeds bigint;
+  entry_cost bigint;
+  result_ratio numeric;
+  note text;
+begin
+  if extract(isodow from local_clock) > 5 or local_clock::time not between time '10:00' and time '17:54:59.999999'
+     or jsonb_typeof(payload->'results') is distinct from 'array' then return; end if;
+  if exists (select 1 from public.prisma_agencia_pregoes where day = session_day and finished_at is not null) then
+    return;
+  end if;
+
+  for item in select value from jsonb_array_elements(payload->'results') loop
+    quote_code := item->>'symbol';
+    if quote_code is null or quote_code not in ('PETR4','VALE3') or item->>'currency' is distinct from 'BRL' then continue; end if;
+    begin
+      quote_time := (item->>'regularMarketTime')::timestamptz;
+      quote_price := round((item->>'regularMarketPrice')::numeric * 100)::bigint;
+      opening := round((item->>'regularMarketOpen')::numeric * 100)::bigint;
+    exception when data_exception then continue;
+    end;
+    if quote_time is null or quote_price is null or quote_price not between 1 and 100000000
+      or quote_time > observed_at or quote_time < observed_at - interval '25 minutes'
+      or (quote_time at time zone 'America/Sao_Paulo')::date <> session_day
+      or (quote_time at time zone 'America/Sao_Paulo')::time not between time '10:00' and time '17:54:59.999999'
+      or exists (select 1 from agencia_private.quotes where code = quote_code and ts >= quote_time)
+    then continue; end if;
+    insert into agencia_private.quotes values (quote_code, quote_time, quote_price, opening) on conflict do nothing;
+    if found then
+      fresh_codes := array_append(fresh_codes, quote_code);
+      sample_total := sample_total + 1;
+      newest := greatest(newest, quote_time);
+    end if;
+  end loop;
+  if sample_total = 0 then return; end if;
+
+  insert into public.prisma_agencia_pregoes(day, started_at, last_quote_at, samples)
+  values(session_day, observed_at, newest, sample_total)
+  on conflict(day) do update set samples = prisma_agencia_pregoes.samples + excluded.samples,
+    last_quote_at = greatest(prisma_agencia_pregoes.last_quote_at, excluded.last_quote_at);
+  insert into public.prisma_agencia_agentes(day, strategy) values (session_day,'trend'), (session_day,'filtered')
+  on conflict do nothing;
+
+  for agent in select * from public.prisma_agencia_agentes where day = session_day for update loop
+    if agent.pending_code = any(fresh_codes) then
+      select * into quote from agencia_private.quotes where code = agent.pending_code order by ts desc limit 1;
+      if quote.ts > agent.pending_time then
+        if agent.pending_side = 'Compra' then
+          gross := ceil(quote.price * 1.0005)::bigint * 100;
+          charge := round(gross / 1000.0);
+          entry_cost := gross + charge;
+          if quote.ts - agent.pending_time > interval '15 minutes' or quote.price > agent.pending_price * 1.005 then
+            note := 'Compra descartada. Sinal vencido ou preço acima do limite.';
+          elsif entry_cost > agent.cash * .70 then
+            note := 'Compra bloqueada pelo limite de exposição.';
+          else
+            agent.cash := agent.cash - entry_cost;
+            agent.position_code := quote.code;
+            agent.cost := entry_cost;
+            note := format('Comprou 100 %s a R$ %s por unidade, com taxa.', quote.code, gross / 10000.0);
+          end if;
+        else
+          gross := greatest(1, floor(quote.price * .9995))::bigint * 100;
+          proceeds := gross - round(gross / 1000.0);
+          agent.cash := agent.cash + proceeds;
+          agent.closed := agent.closed + 1;
+          agent.wins := agent.wins + case when proceeds > agent.cost then 1 else 0 end;
+          note := format('Vendeu 100 %s. Resultado líquido de R$ %s.', quote.code, round((proceeds - agent.cost) / 100.0, 2));
+          agent.position_code := null;
+          agent.cost := null;
+        end if;
+        insert into public.prisma_agencia_diario(day,strategy,quote_at,message) values(session_day,agent.strategy,quote.ts,note);
+        agent.last_action := note;
+        agent.pending_code := null;
+        agent.pending_side := null;
+        agent.pending_time := null;
+        agent.pending_price := null;
+      end if;
+    end if;
+
+    agent.equity := agent.cash;
+    signal := null;
+    if agent.position_code is not null then
+      select * into quote from agencia_private.quotes where code = agent.position_code order by ts desc limit 1;
+      agent.equity := agent.cash + quote.price * 100;
+      if agent.pending_code is null and agent.position_code = any(fresh_codes) then
+        select array_agg(price order by ts desc) into marks from (
+          select price,ts from agencia_private.quotes where code = agent.position_code
+          and ts >= (session_day::timestamp at time zone 'America/Sao_Paulo') order by ts desc limit 3
+        ) recent;
+        gross := greatest(1, floor(quote.price * .9995))::bigint * 100;
+        result_ratio := (gross - round(gross / 1000.0)) / agent.cost::numeric - 1;
+        if result_ratio <= -.03 or result_ratio >= .06 or (cardinality(marks) = 3 and marks[1] <= marks[3])
+           or local_clock::time >= time '17:40' then
+          signal := quote;
+          agent.pending_side := 'Venda';
+          note := case when local_clock::time >= time '17:40' then 'Saída proposta para o fim da sessão.'
+            else 'Saída proposta por retorno ou reversão de tendência.' end;
+        end if;
+      end if;
+    elsif agent.pending_code is null and local_clock::time < time '17:35' then
+      for candidate in
+        select code, array_agg(price order by ts desc) as prices from (
+          select q.*, row_number() over(partition by code order by ts desc) as row_num
+          from agencia_private.quotes q where code = any(fresh_codes)
+          and ts >= (session_day::timestamp at time zone 'America/Sao_Paulo')
+        ) ranked where row_num <= 3 group by code having count(*) = 3
+        order by (array_agg(price order by ts desc))[1]::numeric / (array_agg(price order by ts desc))[3] desc, code
+      loop
+        select * into quote from agencia_private.quotes where code = candidate.code order by ts desc limit 1;
+        marks := candidate.prices;
+        if marks[1] >= marks[3] * 1.005 then
+          if agent.strategy = 'trend' or (marks[1] > marks[2] and marks[2] > marks[3] and marks[1] > quote.opening) then
+            signal := quote;
+            agent.pending_side := 'Compra';
+            note := format('Compra proposta em %s. Alta de %s%% nas três últimas cotações%s.', quote.code,
+              round((marks[1] / marks[3]::numeric - 1) * 100,2),
+              case when agent.strategy = 'filtered' then ', com altas consecutivas e preço acima da abertura' else '' end);
+            exit;
+          else
+            insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
+            values(session_day,agent.strategy,quote.ts,format('Ficou de fora de %s. O filtro de sequência ou abertura barrou a entrada.',quote.code));
+          end if;
+        end if;
+      end loop;
+    end if;
+
+    if signal.code is not null then
+      agent.pending_code := signal.code;
+      agent.pending_time := signal.ts;
+      agent.pending_price := signal.price;
+      agent.last_action := note;
+      insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
+      values(session_day,agent.strategy,signal.ts,note);
+    end if;
+    agent.peak := greatest(agent.peak, agent.equity);
+    agent.drawdown := greatest(agent.drawdown, agent.peak - agent.equity);
+    update public.prisma_agencia_agentes set cash=agent.cash, equity=agent.equity, peak=agent.peak,
+      drawdown=agent.drawdown, closed=agent.closed, wins=agent.wins, position_code=agent.position_code, cost=agent.cost,
+      pending_code=agent.pending_code, pending_side=agent.pending_side, pending_time=agent.pending_time,
+      pending_price=agent.pending_price, last_action=agent.last_action
+    where day=session_day and strategy=agent.strategy;
+  end loop;
+end;
+$$;
+
+create function agencia_private.tick()
+returns void language plpgsql set search_path = '' as $$
+declare
+  clock_now timestamptz := statement_timestamp();
+  local_clock timestamp := clock_now at time zone 'America/Sao_Paulo';
+  market_open boolean := extract(isodow from local_clock) between 1 and 5 and
+    local_clock::time >= time '10:00' and local_clock::time < time '17:55';
+  feed agencia_private.feed%rowtype;
+  response record;
+begin
+  select * into feed from agencia_private.feed where singleton for update;
+  if feed.request_id is not null then
+    select status_code, content into response from net._http_response where id = feed.request_id;
+    if found then
+      if response.status_code = 200 and market_open then
+        perform agencia_private.apply_quotes(response.content::jsonb, clock_now);
+      end if;
+      feed.request_id := null;
+    elsif feed.requested_at < clock_now - interval '3 minutes' then
+      feed.request_id := null;
+    end if;
+  end if;
+
+  if market_open and feed.request_id is null then
+    feed.request_id := net.http_get(
+      url := 'https://brapi.dev/api/quote/PETR4,VALE3',
+      headers := jsonb_build_object('Accept','application/json'),
+      timeout_milliseconds := 12000
+    );
+    feed.requested_at := clock_now;
+  end if;
+  update agencia_private.feed set request_id=feed.request_id, requested_at=feed.requested_at where singleton;
+  if not market_open then
+    update public.prisma_agencia_pregoes set finished_at=clock_now where finished_at is null;
+    delete from agencia_private.quotes where ts < clock_now - interval '7 days';
+  end if;
+end;
+$$;
+
+revoke all on all functions in schema agencia_private from public, anon, authenticated;
+select cron.schedule('prisma-dev-agencia-pregao', '* 13-21 * * 1-5', 'select agencia_private.tick()');
