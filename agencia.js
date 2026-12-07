@@ -1,4 +1,3 @@
-// B3 COTAHIST_A2025: mercados 010, 070 e 080. Abertura e fechamento em centavos.
 const dates = ["20251103", "20251104", "20251105", "20251106", "20251107", "20251110", "20251111", "20251112", "20251113", "20251114", "20251117", "20251118", "20251119", "20251121"];
 const assets = {
   "PETR4": {
@@ -386,24 +385,13 @@ agency.innerHTML = `
 <style>
 #agencia .agency-office{background:radial-gradient(ellipse at top right,#26466b,transparent 65%),#101d31;color:#f5fbff;border-radius:20px;padding:clamp(18px,4vw,34px);margin-bottom:16px}
 #agencia .agency-office p,#agencia .agency-office small{color:#bacde0}
-#agencia .agency-scene{height:clamp(224px,43vw,350px);position:relative;overflow:hidden;border-radius:16px;isolation:isolate;perspective:950px;background:radial-gradient(ellipse at 50% 75%,#294961,#0b1426 72%)}
-#agencia .agency-room{position:absolute;left:50%;top:52%;width:min(76%,470px);aspect-ratio:1.7;transform:translate(-50%,-38%) rotateX(48deg) rotateZ(var(--camera,-20deg));transform-style:preserve-3d;transition:transform .35s}
-#agencia .agency-floor{position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 23px,#243b4f 24px 25px),repeating-linear-gradient(0deg,#334c61 0 23px,#243b4f 24px 25px);box-shadow:0 8px #152d43,0 24px 28px #061125}
-#agencia .agency-wall{position:absolute;bottom:100%;height:55%;left:0;right:0;transform-origin:bottom;transform:rotateX(-90deg);background:repeating-linear-gradient(90deg,transparent 0 15%,#1b334b 15% 16%),linear-gradient(#172d48,#43769a 74%,#1d354c 75%);border:3px solid #263d53}
-#agencia .agency-wall::before{content:"";position:absolute;inset:15% 0 32%;background:repeating-linear-gradient(90deg,#a5d0ef55 0 2px,transparent 2px 9px) bottom/100% 28% no-repeat;clip-path:polygon(0 100%,0 35%,12% 35%,12% 67%,27% 67%,27% 4%,44% 4%,44% 55%,60% 55%,60% 20%,77% 20%,77% 52%,92% 52%,92% 30%,100% 30%,100% 100%)}
-#agencia .agency-station{position:absolute;top:35%;width:31%;height:34%;transform-style:preserve-3d}
-#agencia .agency-station.trader{left:12%;--shirt:#42cfa5}
-#agencia .agency-station.risk{right:12%;--shirt:#83abff}
-#agencia .agency-table{position:absolute;inset:38% 0 0;transform:translateZ(17px);background:#a47b58;border:2px solid #c29f82;border-radius:3px;box-shadow:0 5px #61452f,0 19px 15px #111d30}
-#agencia .agency-monitor,#agencia .agency-person{position:absolute;transform-origin:bottom;transform:rotateX(-90deg)}
-#agencia .agency-monitor{width:50%;height:39%;left:25%;top:36%;transform:translateZ(18px) rotateX(-90deg);background:#0e2132;border:3px solid #627e98;border-radius:3px;display:grid;place-items:center;color:#84ffd1;font-size:clamp(7px,1.6vw,13px);font-weight:800;line-height:1}
-#agencia .agency-person{width:24%;height:76%;left:38%;bottom:61%;background:linear-gradient(transparent 36%,var(--shirt) 37% 81%,#142b47 82%);border-radius:38% 38% 17% 17%}
-#agencia .agency-person::before{content:"";position:absolute;top:0;left:13%;width:74%;aspect-ratio:1;border-radius:42%;background:linear-gradient(#392e2d 0 24%,#e6ad82 25%);box-shadow:0 2px 5px #101c2d}
-#agencia .agency-scene[data-signal="Compra"] .agency-monitor{border-color:#4ee7aa}
-#agencia .agency-scene[data-signal="Venda"] .agency-monitor{border-color:#f4bd7b;color:#f4bd7b}
-#agencia .agency-camera{position:absolute;bottom:10px;right:10px;display:flex;gap:5px}
-#agencia .agency-camera button{padding:5px 11px;background:#1a314c;color:#fff}
-@media(prefers-reduced-motion:reduce){#agencia .agency-room{transition:none}}
+#agencia .agency-scene{position:relative;overflow:hidden;border-radius:16px;isolation:isolate;background:#0b1425;border:1px solid #40536a}
+#agencia .agency-room{display:block;width:100%;height:auto;aspect-ratio:940 / 540}
+#agencia .agency-camera{position:absolute;right:12px;bottom:12px;display:flex;gap:6px}
+#agencia .agency-camera button{width:42px;min-height:42px;padding:0;background:#172b43;color:#ecf5ff;border:1px solid #45617a;font-size:19px}
+#agencia .agency-camera button:hover{background:#294b60}
+#agencia .agency-camera button:focus-visible{outline:2px solid #8af4cc;outline-offset:2px}
+@media(max-width:480px){#agencia .agency-camera{position:static;justify-content:end;padding:0 8px 8px}}
 #agencia .agency-desks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:14px;margin-top:20px}
 #agencia .agency-desk{padding:14px;background:#182b43;border:1px solid #395069;border-radius:12px;box-shadow:inset 0 -3px #273e54}
 #agencia .agency-desk b{display:block;color:#a9f5d0;margin-top:4px}
@@ -419,12 +407,8 @@ agency.innerHTML = `
 <div class="agency-office">
   <h1>Agência</h1>
   <p>Replay da B3 · 3 a 21 de novembro de 2025 · Saldo fictício</p>
-  <div class="agency-scene" id="agency-scene">
-    <div class="agency-room" id="agency-room" aria-hidden="true">
-      <div class="agency-wall"></div><div class="agency-floor"></div>
-      <div class="agency-station trader"><div class="agency-person"></div><div class="agency-table"></div><div class="agency-monitor" id="agency-monitor">B3</div></div>
-      <div class="agency-station risk"><div class="agency-person"></div><div class="agency-table"></div><div class="agency-monitor">RISCO</div></div>
-    </div>
+  <div class="agency-scene">
+    <canvas class="agency-room" id="agency-room" width="940" height="540" role="img" aria-label="Escritório 3D do Prisma com mesas de operações e de risco e monitores do mercado"></canvas>
     <div class="agency-camera">
       <button id="agency-left" type="button" aria-label="Girar escritório à esquerda">↶</button>
       <button id="agency-right" type="button" aria-label="Girar escritório à direita">↷</button>
@@ -519,8 +503,7 @@ function render() {
   ui('play').textContent = timer ? 'Pausar agente' : day ? 'Retomar agente' : 'Iniciar agente';
   ui('result').textContent = (result > 0 ? '+' : '') + money(result);
   ui('closed').textContent = closed + (closed ? ' · ' + wins + ' com lucro' : '');
-  ui('scene').dataset.signal = pending?.side || '';
-  ui('monitor').textContent = pending?.code || holding?.code || 'B3';
+  drawOffice();
   drawChart(asset);
 }
 
@@ -688,10 +671,201 @@ ui('reset').addEventListener('click', () => {
   if ((day || pending || history.length) && !confirm('Reiniciar o replay e apagar as ordens desta sessão?')) return;
   reset();
 });
-let camera = -20;
+function drawOffice() {
+  const canvas = ui('room');
+  const ctx = canvas.getContext('2d');
+  const { width, height } = canvas;
+  const radians = camera * Math.PI / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  const scale = 3.72;
+  const project = ([x, y, z]) => [
+    width * .51 + (x * cos - z * sin) * scale,
+    height * .56 + ((x * sin + z * cos) * .46 - y * .89) * scale,
+  ];
+  const depth = ([x, y, z]) => (x * sin + z * cos) * .89 + y * .46;
+  const palette = {
+    slab: ['#4a5464', '#2c3448', '#353e54'],
+    wood: ['#c89667', '#906448', '#a87753'],
+    oak: ['#866247', '#51392e', '#654735'],
+    frame: ['#46566a', '#202d43', '#2b3d55'],
+    wall: ['#a5b9cb', '#485d76', '#637991'],
+    glass: ['#567a9c', '#304b70', '#355b83'],
+    linen: ['#f2d9ae', '#a98662', '#c8a57d'],
+    navy: ['#4b5f78', '#253348', '#34445d'],
+    green: ['#68baa4', '#286c65', '#3d9c83'],
+    skin: ['#ffd4ac', '#b67c60', '#eab08a'],
+    hair: ['#593e42', '#2d2431', '#3d2b38'],
+    moss: ['#7bb891', '#2f6d54', '#4b8f69'],
+    light: ['#fff2cc', '#dfb874', '#ffe0a2'],
+  };
+  let surfaces = [];
+
+  function polygon(points, color) {
+    const [first, ...rest] = points.map(project);
+    ctx.beginPath();
+    ctx.moveTo(...first);
+    for (const point of rest) ctx.lineTo(...point);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function surface(points, color, detail) {
+    surfaces.push({
+      order: points.reduce((sum, point) => sum + depth(point), 0) / points.length,
+      draw() { polygon(points, color); detail?.(); },
+    });
+  }
+
+  function box(x, y, z, w, h, d, material, frontDetail) {
+    const [top, side, front] = palette[material];
+    const x2 = x + w;
+    const y2 = y + h;
+    const z2 = z + d;
+    surface([[x,y2,z],[x2,y2,z],[x2,y2,z2],[x,y2,z2]], top);
+    surface([[x2,y,z],[x2,y2,z],[x2,y2,z2],[x2,y,z2]], side);
+    surface([[x,y,z2],[x,y2,z2],[x2,y2,z2],[x2,y,z2]], front, frontDetail);
+  }
+
+  function flush() {
+    surfaces.sort((a, b) => a.order - b.order).forEach(face => face.draw());
+    surfaces = [];
+  }
+
+  function line(points, color, weight) {
+    ctx.beginPath();
+    points.map(project).forEach(([x, y], index) => {
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = weight;
+    ctx.stroke();
+  }
+
+  function screen(x, y, z, w, h, code, label, large = false) {
+    const accent = pending?.side === 'Venda' ? '#ffce94' : '#8af4cc';
+    box(x, y, z, w, h, 1.5, 'frame', () => {
+      const face = z + 1.51;
+      polygon([[x+1,y+1,face],[x+1,y+h-1,face],[x+w-1,y+h-1,face],[x+w-1,y+1,face]], '#0a192b');
+      const closes = assets[code].prices.slice(Math.max(0, day - 8), day + 1).map(row => row[1]);
+      const min = Math.min(...closes);
+      const span = Math.max(...closes) - min || 1;
+      for (const fraction of [.18,.36,.54]) {
+        line([[x+2,y+h*fraction,face],[x+w-2,y+h*fraction,face]], '#23394c', .7);
+      }
+      line(closes.length > 1 ? closes.map((price, index) => [
+        x+2+(w-4)*index/(closes.length-1), y+h*(.16+.37*(price-min)/span), face,
+      ]) : [[x+2,y+h*.26,face],[x+w-2,y+h*.26,face]], accent, large ? 2.4 : 1.6);
+      const [tx, ty] = project([x+2,y+h*.69,face]);
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(Math.atan2(sin * .46, cos));
+      ctx.font = '700 ' + (large ? 12 : 8) + 'px system-ui';
+      ctx.fillStyle = accent;
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    });
+  }
+
+  function plant(x, z) {
+    box(x, 0, z, 8, 8, 8, 'linen');
+    box(x+2, 8, z+2, 4, 8, 4, 'moss');
+    box(x-2, 12, z+1, 10, 5, 6, 'moss');
+    box(x+3, 16, z-1, 7, 7, 8, 'moss');
+    box(x+1, 14, z+5, 8, 5, 5, 'moss');
+  }
+
+  function station(x, z, title, material, code) {
+    polygon([[x-4,.03,z-4],[x+49,.03,z-4],[x+49,.03,z+34],[x-4,.03,z+34]], '#37485c');
+    box(x+2, 0, z+2, 4, 16, 16, 'frame');
+    box(x+38, 0, z+2, 4, 16, 16, 'frame');
+    box(x, 16, z, 44, 2.5, 20, 'wood');
+    box(x+4, 18.5, z+5, 11, 1, 5, 'navy');
+    box(x+8, 19.5, z+6, 3, 4, 2, 'frame');
+    screen(x+2, 23, z+4, 16, 10, code, code);
+    box(x+24, 18.5, z+5, 11, 1, 5, 'navy');
+    box(x+28, 19.5, z+6, 3, 4, 2, 'frame');
+    screen(x+21, 23, z+4, 17, 10, code, title);
+    box(x+9, 18.5, z+13, 17, .8, 4, 'frame');
+    box(x+30, 18.5, z+14, 5, .8, 3, 'linen');
+    box(x+36, 18.5, z+11, 2.8, 3, 3, 'green');
+    box(x+18, 0, z+24, 7, 8, 7, 'frame');
+    box(x+14, 8, z+21, 15, 2, 12, 'navy');
+    box(x+16, 10, z+22, 11, 12, 8, material);
+    box(x+14, 12, z+19, 3, 7, 8, material);
+    box(x+26, 12, z+19, 3, 7, 8, material);
+    box(x+18, 22, z+22, 7, 7, 7, 'skin');
+    box(x+17.7, 28, z+21.7, 7.6, 2, 7.6, 'hair');
+    box(x+14, 10, z+31, 15, 12, 3, 'navy');
+    box(x+15, 20, z+33.5, 13, 1, .7, material);
+  }
+
+  ctx.clearRect(0, 0, width, height);
+  const shade = ctx.createRadialGradient(width*.53,height*.48,0,width*.53,height*.48,width*.55);
+  shade.addColorStop(0,'#304e67');
+  shade.addColorStop(.65,'#15273c');
+  shade.addColorStop(1,'#0b1425');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0,0,width,height);
+
+  ctx.save();
+  ctx.shadowBlur = 34;
+  ctx.shadowColor = '#0009';
+  polygon([[-79,-9,-48],[79,-9,-48],[79,-9,48],[-79,-9,48]], '#121d2a');
+  ctx.restore();
+  box(-76,-7,-45,152,7,90,'slab');
+  flush();
+  for (let x = -72; x <= 64; x += 8) {
+    const offset = (x + 72) % 16 ? 6 : 0;
+    for (let z = -42 - offset; z < 42; z += 13) {
+      const from = Math.max(z,-42);
+      const to = Math.min(z + 12.5,42);
+      if (to <= from) continue;
+      const tone = ((x + 72) * 3 + (z + 48) * 7) % 11;
+      polygon([[x,0,from],[x+7.6,0,from],[x+7.6,0,to],[x,0,to]], tone < 4 ? '#a07454' : tone < 8 ? '#ad815c' : '#b98961');
+    }
+  }
+
+  // The rear wall is painted before the furniture, leaving the front open to the camera.
+  for (let x = -72; x < 72; x += 12) {
+    box(x,0,-44,12,10,3,'wall');
+    box(x,10,-44,12,26,2,'glass', () => {
+      const building = (x + 72) % 48;
+      const roof = 16 + building * .35;
+      const face = -41.98;
+      polygon([[x+.7,10,face],[x+.7,roof,face],[x+7,roof,face],[x+7,10,face]], '#294365');
+      polygon([[x+7,10,face],[x+7,roof-6,face],[x+11.8,roof-6,face],[x+11.8,10,face]], '#3d5b7c');
+      for (let y = 12.5; y < roof-1; y += 3.5) {
+        line([[x+2,y,face],[x+3.3,y,face]], '#e8be82', 1.4);
+        line([[x+4.4,y,face],[x+5.6,y,face]], '#a6cfe9', 1.3);
+      }
+      line([[x+7.9,32,face],[x+11.5,29.5,face]], '#7da6c6', .8);
+    });
+    box(x,9,-42,1.3,29,1.4,'frame');
+    box(x,36,-44,12,2,4,'frame');
+  }
+  flush();
+
+  const symbol = pending?.code || holding?.code || ui('asset').value;
+  box(-24,0,-37,48,5,9,'oak');
+  screen(-21,12,-38,42,19,symbol,'PRISMA  /  B3',true);
+  box(-22,32,-38,44,1.5,4,'light');
+  box(-64,0,-26,24,7,9,'oak');
+  box(-58,7,-25,10,1,5,'linen');
+  plant(-68,26);
+  plant(58,-30);
+  plant(61,24);
+  station(-55,-13,'AGENTE','green',symbol);
+  station(11,-6,'RISCO','navy',symbol);
+  flush();
+}
+
+let camera = 38;
 function rotate(delta) {
-  camera = Math.max(-35, Math.min(35, camera + delta));
-  ui('room').style.setProperty('--camera', camera + 'deg');
+  camera = Math.max(22, Math.min(64, camera + delta));
+  drawOffice();
 }
 ui('left').addEventListener('click', () => rotate(-15));
 ui('right').addEventListener('click', () => rotate(15));
