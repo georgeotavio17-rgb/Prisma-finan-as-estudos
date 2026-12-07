@@ -1,3 +1,4 @@
+// B3 COTAHIST_A2025: mercados 010, 070 e 080. Abertura e fechamento em centavos.
 const dates = ["20251103", "20251104", "20251105", "20251106", "20251107", "20251110", "20251111", "20251112", "20251113", "20251114", "20251117", "20251118", "20251119", "20251121"];
 const assets = {
   "PETR4": {
@@ -396,6 +397,8 @@ agency.innerHTML = `
 #agencia .agency-desk{padding:14px;background:#182b43;border:1px solid #395069;border-radius:12px;box-shadow:inset 0 -3px #273e54}
 #agencia .agency-desk b{display:block;color:#a9f5d0;margin-top:4px}
 #agencia .agency-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#agencia .agency-modes{margin-bottom:16px}
+#agencia .agency-modes button[aria-pressed="false"]{background:#233851;color:#e4f0fd}
 #agencia .agency-log{max-height:290px;overflow:auto;overflow-wrap:anywhere;padding-left:1.4rem}
 #agencia .agency-log li{padding:6px 0}
 #agencia .agency-chart{display:block;width:100%;height:54px;margin-top:10px}
@@ -406,7 +409,11 @@ agency.innerHTML = `
 </style>
 <div class="agency-office">
   <h1>Agência</h1>
-  <p>Replay da B3 · 3 a 21 de novembro de 2025 · Saldo fictício</p>
+  <p id="agency-subtitle">Mercado atual da B3 · Dinheiro fictício</p>
+  <div class="agency-actions agency-modes" role="group" aria-label="Modo da agência">
+    <button id="agency-mode-live" type="button" aria-pressed="true">Mercado atual</button>
+    <button id="agency-mode-replay" type="button" aria-pressed="false">Replay histórico</button>
+  </div>
   <div class="agency-scene">
     <canvas class="agency-room" id="agency-room" width="940" height="540" role="img" aria-label="Escritório 3D do Prisma com mesas de operações e de risco e monitores do mercado"></canvas>
     <div class="agency-camera">
@@ -419,6 +426,27 @@ agency.innerHTML = `
     <div class="agency-desk"><small>Gerente de risco</small><b id="agency-risk">Aguardando ordem</b><span>Uma posição por vez</span></div>
   </div>
 </div>
+<div id="agency-live">
+  <div class="agency-market">
+    <div class="card">
+      <h2>Cotações atuais</h2>
+      <p id="agency-live-status" role="status"></p>
+      <div id="agency-live-quotes"></div>
+      <div class="agency-actions">
+        <button id="agency-live-toggle" type="button">Iniciar agentes</button>
+        <button id="agency-live-refresh" class="ghost" type="button">Consultar agora</button>
+      </div>
+      <p><small>Fonte: brapi. Horário de Brasília. As cotações podem chegar com atraso. A consulta automática roda a cada 60 segundos com o Prisma aberto.</small></p>
+    </div>
+    <div class="card">
+      <h2>Comparação dos agentes</h2>
+      <div id="agency-live-agents"></div>
+      <small>Cada agente começa com R$ 10.000 fictícios. Execução estimada na próxima cotação inédita, com taxa de 0,1% e ajuste adverso de 0,05% com arredondamento ao centavo. O histórico fica neste navegador.</small>
+    </div>
+  </div>
+  <div class="card"><h2>Diário do mercado atual</h2><ol class="agency-log" id="agency-live-journal"></ol></div>
+</div>
+<div id="agency-replay" hidden>
 <div class="agency-market">
   <div class="card">
     <h2>Mercado</h2>
@@ -446,6 +474,7 @@ agency.innerHTML = `
 </div>
 <div class="card"><h2>Diário do agente</h2><ol class="agency-log" id="agency-history"><li>Nenhuma decisão registrada.</li></ol></div>
 <p><small>Fonte: <a href="https://www.b3.com.br/pt_br/market-data-e-indices/servicos-de-dados/market-data/historico/mercado-a-vista/cotacoes-historicas/" target="_blank" rel="noopener">B3 COTAHIST 2025</a>. Um passo por pregão. Operações simuladas a partir de fechamentos e aberturas diários.</small></p>
+</div>
 `;
 
 const ui = id => agency.querySelector('#agency-' + id);
@@ -745,11 +774,13 @@ function drawOffice() {
   }
 
   function screen(x, y, z, w, h, code, label, large = false) {
-    const accent = pending?.side === 'Venda' ? '#ffce94' : '#8af4cc';
+    const sale = mode === 'live' ? paper.agents.some(agent => agent.pending?.side === 'Venda') : pending?.side === 'Venda';
+    const accent = sale ? '#ffce94' : '#8af4cc';
     box(x, y, z, w, h, 1.5, 'frame', () => {
       const face = z + 1.51;
       polygon([[x+1,y+1,face],[x+1,y+h-1,face],[x+w-1,y+h-1,face],[x+w-1,y+1,face]], '#0a192b');
-      const closes = assets[code].prices.slice(Math.max(0, day - 8), day + 1).map(row => row[1]);
+      const closes = mode === 'live' ? (paper.samples[code] || []).map(sample => sample.price) :
+        assets[code].prices.slice(Math.max(0, day - 8), day + 1).map(row => row[1]);
       const min = Math.min(...closes);
       const span = Math.max(...closes) - min || 1;
       for (const fraction of [.18,.36,.54]) {
@@ -848,7 +879,9 @@ function drawOffice() {
   }
   flush();
 
-  const symbol = pending?.code || holding?.code || ui('asset').value;
+  const liveAgent = mode === 'live' ? paper.agents.find(agent => agent.pending || agent.holding) : null;
+  const symbol = mode === 'live' ? (liveAgent?.pending?.code || liveAgent?.holding?.code || 'PETR4') :
+    (pending?.code || holding?.code || ui('asset').value);
   box(-24,0,-37,48,5,9,'oak');
   screen(-21,12,-38,42,19,symbol,'PRISMA  /  B3',true);
   box(-22,32,-38,44,1.5,4,'light');
@@ -878,4 +911,316 @@ new MutationObserver(() => {
   stop();
   render();
 }).observe(agency, { attributes: true, attributeFilter: ['class'] });
-render();
+const liveSymbols = ['PETR4', 'VALE3'];
+const liveStrategies = [
+  { label: 'Tendência', filtered: false },
+  { label: 'Tendência com filtro', filtered: true },
+];
+const quoteEndpoint = 'https://brapi.dev/api/quote/' + liveSymbols.join(',');
+const b3Clock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+});
+const quoteClock = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+});
+const appView = agency.closest('#appView');
+
+function newPaperAccount() {
+  return { agents: liveStrategies.map(() => ({
+    cash: initialCash, holding: null, pending: null, closed: 0, wins: 0, peak: initialCash, drawdown: 0,
+  })), samples: {}, journal: [] };
+}
+
+let mode = 'live';
+let paper = newPaperAccount();
+let paperUser = '';
+let liveQuotes = {};
+let liveTimer = null;
+let liveRequest = null;
+let liveStatus = 'Pronto para consultar o mercado.';
+let memoryWarning = false;
+
+function paperKey(user) {
+  return 'prisma-agencia-paper-v1:' + user;
+}
+
+function readPaper(user) {
+  try {
+    const raw = localStorage.getItem(paperKey(user));
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved.agents?.length === liveStrategies.length && saved.samples && Array.isArray(saved.journal)) return saved;
+    }
+  } catch {
+    memoryWarning = true;
+  }
+  return null;
+}
+
+function savePaper() {
+  try {
+    localStorage.setItem(paperKey(paperUser), JSON.stringify(paper));
+  } catch {
+    memoryWarning = true;
+  }
+}
+
+function syncPaperAccount() {
+  const next = appView.dataset.agencyUser || '';
+  if (paperUser === next) return;
+  pauseLive();
+  paperUser = next;
+  memoryWarning = false;
+  paper = (next && readPaper(next)) || newPaperAccount();
+  liveQuotes = {};
+  liveStatus = 'Pronto para consultar o mercado.';
+  renderLive();
+}
+
+function sessionInfo(timestamp) {
+  const [day, time] = b3Clock.format(timestamp).split(' ');
+  const weekday = new Date(day + 'T12:00:00Z').getUTCDay();
+  return { day, regular: weekday > 0 && weekday < 6 && time >= '10:00:00' && time < '17:55:00' };
+}
+
+function quoteFrom(raw) {
+  const time = Date.parse(raw.regularMarketTime);
+  const price = Math.round(Number(raw.regularMarketPrice) * 100);
+  if (!liveSymbols.includes(raw.symbol) || raw.currency !== 'BRL' || !Number.isFinite(time) ||
+    !Number.isSafeInteger(price) || price <= 0) return null;
+  return { code: raw.symbol, time, price, open: Math.round(Number(raw.regularMarketOpen) * 100) || 0 };
+}
+
+function usableQuote(quote, now) {
+  const market = sessionInfo(now);
+  const sample = sessionInfo(quote.time);
+  return market.regular && sample.regular && sample.day === market.day &&
+    quote.time <= now && now - quote.time <= 25 * 60 * 1000;
+}
+
+function paperLog(index, quote, text) {
+  paper.journal.unshift({ time: quote.time, text: liveStrategies[index].label + ' · ' + text });
+  paper.journal.length = Math.min(paper.journal.length, 150);
+}
+
+function estimatedFill(price, buying) {
+  return buying ? Math.ceil(price * 1.0005) : Math.floor(price * .9995);
+}
+
+function runPaperOrder(agent, index, quote) {
+  const order = agent.pending;
+  if (!order || order.code !== quote.code || quote.time <= order.time) return;
+  agent.pending = null;
+  const buying = order.side === 'Compra';
+  if (buying && (sessionInfo(quote.time).day !== sessionInfo(order.time).day ||
+    quote.time - order.time > 15 * 60 * 1000 || quote.price > order.signal * 1.005)) {
+    paperLog(index, quote, 'Entrada descartada: sinal vencido ou preço subiu fora do limite.');
+    return;
+  }
+  const qty = buying ? 100 : agent.holding.qty;
+  const price = estimatedFill(quote.price, buying);
+  const gross = price * qty;
+  const charge = fee(gross);
+  const cost = gross + charge;
+  if (buying && cost > agent.cash * .70) {
+    paperLog(index, quote, 'Compra bloqueada pelo limite de exposição.');
+    return;
+  }
+  const net = buying ? 0 : gross - charge - agent.holding.cost;
+  if (buying) {
+    agent.cash -= cost;
+    agent.holding = { code: quote.code, qty, cost };
+  } else {
+    agent.cash += gross - charge;
+    agent.holding = null;
+    agent.closed += 1;
+    if (net > 0) agent.wins += 1;
+  }
+  paperLog(index, quote, order.side + ' simulada de ' + qty + ' ' + quote.code +
+    ' a ' + money(price) + (buying ? '.' : ' · Resultado líquido ' + money(net) + '.'));
+}
+
+function paperValue(agent) {
+  if (!agent.holding) return agent.cash;
+  const { code, qty, cost } = agent.holding;
+  const mark = paper.samples[code]?.at(-1)?.price;
+  return agent.cash + (mark ? qty * mark : cost);
+}
+
+function queueLive(agent, index, quote, side, reason) {
+  agent.pending = { code: quote.code, side, time: quote.time, signal: quote.price };
+  paperLog(index, quote, side + ' proposta em ' + quote.code + '. ' + reason + ' Aguarda uma cotação posterior.');
+}
+
+function processLiveQuotes(quotes, now) {
+  const updates = quotes.filter(quote => usableQuote(quote, now) &&
+    quote.time > (paper.samples[quote.code]?.at(-1)?.time || 0));
+  if (!updates.length) return false;
+  const decisions = updates.map(quote => {
+    const today = sessionInfo(quote.time).day;
+    const samples = [...(paper.samples[quote.code] || []), quote]
+      .filter(sample => sessionInfo(sample.time).day === today).slice(-8);
+    paper.samples[quote.code] = samples;
+    if (samples.length < 3) return { quote, momentum: null };
+    const [first, middle] = samples.slice(-3);
+    return { quote, momentum: quote.price / first.price - 1, rising: middle.price > first.price && quote.price > middle.price };
+  });
+
+  for (const [index, strategy] of liveStrategies.entries()) {
+    const agent = paper.agents[index];
+    for (const quote of updates) runPaperOrder(agent, index, quote);
+    const equity = paperValue(agent);
+    agent.peak = Math.max(agent.peak, equity);
+    agent.drawdown = Math.max(agent.drawdown, agent.peak - equity);
+    if (agent.pending) continue;
+
+    if (agent.holding) {
+      const signal = decisions.find(({quote}) => quote.code === agent.holding.code);
+      if (!signal) continue;
+      const { quote, momentum } = signal;
+      const mark = estimatedFill(quote.price, false) * agent.holding.qty;
+      const change = (mark - fee(mark)) / agent.holding.cost - 1;
+      if (change <= -.03 || change >= .06 || (momentum !== null && momentum <= 0)) {
+        queueLive(agent, index, quote, 'Venda', 'Retorno estimado de ' + percent(change) +
+          '. Critério de saída por retorno ou reversão de tendência atingido.');
+      }
+      continue;
+    }
+
+    const signal = decisions.filter(({quote, momentum, rising}) =>
+      momentum !== null && momentum >= .005 &&
+      (!strategy.filtered || (rising && quote.open > 0 && quote.price > quote.open)))
+      .sort((a,b) => b.momentum - a.momentum)[0];
+    if (signal) {
+      queueLive(agent, index, signal.quote, 'Compra', 'Alta de ' + percent(signal.momentum) +
+        ' nas três últimas amostras' + (strategy.filtered ? ', com altas consecutivas e preço acima da abertura.' : '.'));
+    }
+  }
+  return true;
+}
+
+function renderLive() {
+  const now = Date.now();
+  ui('live-status').textContent = liveStatus + (memoryWarning ? ' Armazenamento local indisponível.' : '');
+  ui('live-toggle').textContent = liveTimer ? 'Pausar agentes' : 'Iniciar agentes';
+  ui('live-quotes').replaceChildren(...liveSymbols.map(code => {
+    const row = document.createElement('div');
+    row.className = 'entry';
+    const quote = liveQuotes[code];
+    row.textContent = quote ? code + ' · ' + money(quote.price) + ' · ' + quoteClock.format(quote.time) +
+      (usableQuote(quote, now) ? '' : ' · fora da janela de execução') : code + ' · Aguardando cotação';
+    return row;
+  }));
+  ui('live-agents').replaceChildren(...liveStrategies.map(({label}, index) => {
+    const item = document.createElement('div');
+    item.className = 'entry';
+    const text = document.createElement('div');
+    const title = document.createElement('b');
+    title.textContent = label;
+    const equity = document.createElement('small');
+    const agent = paper.agents[index];
+    equity.textContent = 'Patrimônio ' + money(paperValue(agent)) + ' · Resultado ' +
+      money(paperValue(agent) - initialCash) + ' · Maior queda ' + money(agent.drawdown);
+    const trades = document.createElement('small');
+    trades.textContent = agent.closed + ' encerradas · ' + agent.wins + ' com lucro · ' +
+      (agent.pending ? agent.pending.side + ' pendente em ' + agent.pending.code : agent.holding ?
+        'Posição em ' + agent.holding.code : 'Sem posição');
+    text.append(title, equity, trades);
+    item.append(text);
+    return item;
+  }));
+  ui('live-journal').replaceChildren(...(paper.journal.length ? paper.journal.map(({time,text}) =>
+    quoteClock.format(time) + ' · ' + text) : ['Nenhuma ordem registrada.']).map(text => {
+    const row = document.createElement('li');
+    row.textContent = text;
+    return row;
+  }));
+  if (mode === 'live') {
+    ui('status').textContent = liveTimer ? 'Agentes acompanhando o mercado' : 'Operação simulada pausada';
+    ui('risk').textContent = sessionInfo(now).regular ? 'Verificando horário e idade da cotação' : 'Fora da sessão regular';
+    ui('day').textContent = 'B3 · Horário de Brasília';
+    drawOffice();
+  }
+}
+
+async function fetchLive() {
+  if (!paperUser || mode !== 'live' || liveRequest || appView.classList.contains('hidden')) return;
+  const user = paperUser;
+  const request = new AbortController();
+  liveRequest = request;
+  const timeout = setTimeout(() => request.abort(), 10000);
+  try {
+    const response = await fetch(quoteEndpoint, { signal: request.signal, cache: 'no-store' });
+    if (!response.ok) throw Error('Cotação indisponível');
+    const payload = await response.json();
+    const quotes = (payload.results || []).map(quoteFrom).filter(Boolean);
+    if (new Set(quotes.map(quote => quote.code)).size !== liveSymbols.length) throw Error('Resposta incompleta');
+    if (request.signal.aborted || user !== paperUser || mode !== 'live') return;
+    liveQuotes = Object.fromEntries(quotes.map(quote => [quote.code, quote]));
+    const now = Date.now();
+    if (liveTimer) {
+      const update = () => {
+        if (request.signal.aborted || user !== paperUser || !liveTimer) return;
+        paper = readPaper(user) || paper;
+        if (processLiveQuotes(quotes, now)) savePaper();
+      };
+      if (navigator.locks) await navigator.locks.request(paperKey(user), update);
+      else update();
+    }
+    if (request.signal.aborted || user !== paperUser) return;
+    liveStatus = !sessionInfo(now).regular ? 'Fora da sessão regular. Últimas cotações disponíveis abaixo.' :
+      quotes.some(quote => usableQuote(quote, now)) ? 'Fonte conectada. Aguarda atualizações inéditas da cotação.' :
+      'Cotação atrasada ou sem atualização desta sessão. Ordens em espera.';
+  } catch {
+    if (liveRequest === request && user === paperUser && mode === 'live') {
+      liveStatus = 'Fonte de cotações indisponível. Nenhuma operação nesta consulta.';
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (liveRequest === request) {
+      liveRequest = null;
+      renderLive();
+    }
+  }
+}
+
+function pauseLive() {
+  clearInterval(liveTimer);
+  liveTimer = null;
+  liveRequest?.abort();
+  liveRequest = null;
+}
+
+function switchAgencyMode(next) {
+  stop();
+  pauseLive();
+  mode = next;
+  ui('live').hidden = next !== 'live';
+  ui('replay').hidden = next !== 'replay';
+  ui('mode-live').setAttribute('aria-pressed', String(next === 'live'));
+  ui('mode-replay').setAttribute('aria-pressed', String(next === 'replay'));
+  ui('subtitle').textContent = next === 'live' ? 'Mercado atual da B3 · Dinheiro fictício' :
+    'Replay da B3 · 3 a 21 de novembro de 2025 · Saldo fictício';
+  if (next === 'live') {
+    renderLive();
+    if (!agency.classList.contains('hidden')) fetchLive();
+  } else render();
+}
+
+ui('mode-live').addEventListener('click', () => switchAgencyMode('live'));
+ui('mode-replay').addEventListener('click', () => switchAgencyMode('replay'));
+ui('live-refresh').addEventListener('click', fetchLive);
+ui('live-toggle').addEventListener('click', () => {
+  if (liveTimer) pauseLive();
+  else if (paperUser) {
+    liveTimer = setInterval(fetchLive, 60000);
+    fetchLive();
+  }
+  renderLive();
+});
+new MutationObserver(syncPaperAccount).observe(appView, { attributes: true, attributeFilter: ['data-agency-user'] });
+new MutationObserver(() => {
+  if (mode === 'live' && !agency.classList.contains('hidden')) fetchLive();
+}).observe(agency, { attributes: true, attributeFilter: ['class'] });
+syncPaperAccount();
+switchAgencyMode('live');
