@@ -411,7 +411,8 @@ agency.innerHTML = `
   <h1>Agência</h1>
   <p id="agency-subtitle">Mercado atual da B3 · Dinheiro fictício</p>
   <div class="agency-actions agency-modes" role="group" aria-label="Modo da agência">
-    <button id="agency-mode-live" type="button" aria-pressed="true">Mercado atual</button>
+    <button id="agency-mode-server" type="button" aria-pressed="true">Pregão no servidor</button>
+    <button id="agency-mode-live" type="button" aria-pressed="false">Teste no navegador</button>
     <button id="agency-mode-replay" type="button" aria-pressed="false">Replay histórico</button>
   </div>
   <div class="agency-scene">
@@ -426,7 +427,24 @@ agency.innerHTML = `
     <div class="agency-desk"><small>Gerente de risco</small><b id="agency-risk">Aguardando ordem</b><span>Uma posição por vez</span></div>
   </div>
 </div>
-<div id="agency-live">
+<div id="agency-server">
+  <div class="agency-market">
+    <div class="card">
+      <h2>Sessão da B3</h2>
+      <p id="agency-server-status" role="status">Consultando o servidor…</p>
+      <p id="agency-server-coverage"></p>
+      <label for="agency-server-day">Pregão</label><select id="agency-server-day" disabled></select>
+      <div class="agency-actions"><button id="agency-server-refresh" class="ghost" type="button">Atualizar</button></div>
+    </div>
+    <div class="card">
+      <h2>Comparação dos agentes</h2>
+      <ul id="agency-server-agents"></ul>
+      <small>O servidor acompanha o mercado com o Prisma fechado. Os agentes começam cada sessão com o mesmo saldo fictício. Execução estimada pela próxima cotação válida da brapi, com taxa de 0,1% e ajuste adverso de 0,05%.</small>
+    </div>
+  </div>
+  <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
+</div>
+<div id="agency-live" hidden>
   <div class="agency-market">
     <div class="card">
       <h2>Cotações atuais</h2>
@@ -774,12 +792,12 @@ function drawOffice() {
   }
 
   function screen(x, y, z, w, h, code, label, large = false) {
-    const sale = mode === 'live' ? paper.agents.some(agent => agent.pending?.side === 'Venda') : pending?.side === 'Venda';
+    const sale = mode === 'server' ? false : mode === 'live' ? paper.agents.some(agent => agent.pending?.side === 'Venda') : pending?.side === 'Venda';
     const accent = sale ? '#ffce94' : '#8af4cc';
     box(x, y, z, w, h, 1.5, 'frame', () => {
       const face = z + 1.51;
       polygon([[x+1,y+1,face],[x+1,y+h-1,face],[x+w-1,y+h-1,face],[x+w-1,y+1,face]], '#0a192b');
-      const closes = mode === 'live' ? (paper.samples[code] || []).map(sample => sample.price) :
+      const closes = mode === 'server' ? [] : mode === 'live' ? (paper.samples[code] || []).map(sample => sample.price) :
         assets[code].prices.slice(Math.max(0, day - 8), day + 1).map(row => row[1]);
       const min = Math.min(...closes);
       const span = Math.max(...closes) - min || 1;
@@ -880,7 +898,7 @@ function drawOffice() {
   flush();
 
   const liveAgent = mode === 'live' ? paper.agents.find(agent => agent.pending || agent.holding) : null;
-  const symbol = mode === 'live' ? (liveAgent?.pending?.code || liveAgent?.holding?.code || 'PETR4') :
+  const symbol = mode === 'server' ? 'PETR4' : mode === 'live' ? (liveAgent?.pending?.code || liveAgent?.holding?.code || 'PETR4') :
     (pending?.code || holding?.code || ui('asset').value);
   box(-24,0,-37,48,5,9,'oak');
   screen(-21,12,-38,42,19,symbol,'PRISMA  /  B3',true);
@@ -931,7 +949,7 @@ function newPaperAccount() {
   })), samples: {}, journal: [] };
 }
 
-let mode = 'live';
+let mode = 'server';
 let paper = newPaperAccount();
 let paperUser = '';
 let liveQuotes = {};
@@ -1194,17 +1212,28 @@ function pauseLive() {
 function switchAgencyMode(next) {
   stop();
   pauseLive();
+  clearInterval(serverRefreshId);
   mode = next;
+  ui('server').hidden = next !== 'server';
+  ui('mode-server').setAttribute('aria-pressed', String(next === 'server'));
   ui('live').hidden = next !== 'live';
   ui('replay').hidden = next !== 'replay';
   ui('mode-live').setAttribute('aria-pressed', String(next === 'live'));
   ui('mode-replay').setAttribute('aria-pressed', String(next === 'replay'));
-  ui('subtitle').textContent = next === 'live' ? 'Mercado atual da B3 · Dinheiro fictício' :
-    'Replay da B3 · 3 a 21 de novembro de 2025 · Saldo fictício';
+  ui('subtitle').textContent = next === 'replay' ? 'Replay da B3 · 3 a 21 de novembro de 2025 · Saldo fictício' :
+    'Mercado atual da B3 · Dinheiro fictício';
   if (next === 'live') {
     renderLive();
     if (!agency.classList.contains('hidden')) fetchLive();
-  } else render();
+  } else if (next === 'replay') render();
+  else {
+    ui('status').textContent = 'Acompanhamento no servidor';
+    ui('risk').textContent = 'Execução fictícia';
+    ui('day').textContent = 'B3 · Horário de Brasília';
+    drawOffice();
+    refreshServerDesk();
+    serverRefreshId = setInterval(refreshServerDesk, 20_000);
+  }
 }
 
 ui('mode-live').addEventListener('click', () => switchAgencyMode('live'));
@@ -1222,5 +1251,97 @@ new MutationObserver(syncPaperAccount).observe(appView, { attributes: true, attr
 new MutationObserver(() => {
   if (mode === 'live' && !agency.classList.contains('hidden')) fetchLive();
 }).observe(agency, { attributes: true, attributeFilter: ['class'] });
+let serverDay = '';
+let serverRequest = false;
+let serverRefreshId = 0;
+const serverDayFormat = new Intl.DateTimeFormat('pt-BR', {timeZone: 'UTC', dateStyle: 'short'});
+
+function showServerRows(target, texts) {
+  ui(target).replaceChildren(...texts.map(text => {
+    const node = document.createElement('li');
+    node.textContent = text;
+    return node;
+  }));
+}
+
+async function refreshServerDesk() {
+  const client = appView.agencyClient;
+  if (!client || mode !== 'server' || serverRequest || agency.classList.contains('hidden') ||
+      appView.classList.contains('hidden')) return;
+  serverRequest = true;
+  try {
+    const {data: sessions, error} = await client.from('prisma_agencia_pregoes')
+      .select('day,started_at,last_quote_at,finished_at,samples').order('day', {ascending:false}).limit(30);
+    if (error) throw error;
+    if (mode !== 'server' || appView.classList.contains('hidden')) return;
+    const selector = ui('server-day');
+    if (!sessions.length) {
+      ui('server-status').textContent = 'Servidor programado. O primeiro relatório aparece quando chegar uma cotação válida durante o pregão.';
+      ui('status').textContent = 'Aguardando o primeiro pregão no servidor';
+      ui('risk').textContent = 'Execução fictícia';
+      ui('day').textContent = 'Sessão regular da B3 · Brasília';
+      ui('server-coverage').textContent = 'PETR4 e VALE3 · R$ 10.000 fictícios por agente a cada sessão';
+      selector.disabled = true;
+      showServerRows('server-agents', ['Tendência · Aguardando pregão', 'Tendência com filtro · Aguardando pregão']);
+      showServerRows('server-journal', ['Nenhuma decisão registrada.']);
+      return;
+    }
+    selector.disabled = false;
+    const selected = sessions.find(session => session.day === serverDay) || sessions[0];
+    selector.replaceChildren(...sessions.map(session =>
+      new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
+    selector.value = selected.day;
+
+    const [agents, journal] = await Promise.all([
+      client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
+        .eq('day', selected.day).order('strategy', {ascending:false}),
+      client.from('prisma_agencia_diario').select('strategy,quote_at,message')
+        .eq('day', selected.day).order('id', {ascending:false}).limit(150),
+    ]);
+    if (agents.error || journal.error) throw agents.error || journal.error;
+    if (mode !== 'server' || appView.classList.contains('hidden')) return;
+    const label = strategy => strategy === 'trend' ? 'Tendência' : 'Tendência com filtro';
+    ui('server-status').textContent = selected.finished_at ? 'Relatório de fechamento' : 'Pregão acompanhado pelo servidor';
+    const start = Date.parse(selected.started_at);
+    const last = Date.parse(selected.last_quote_at);
+    const [startDay] = b3Clock.format(start).split(' ');
+    const opening = Date.parse(startDay + 'T10:00:00-03:00');
+    const closing = Date.parse(startDay + 'T17:55:00-03:00');
+    const coverage = start - opening > 25 * 60_000 ||
+      (selected.finished_at && closing - last > 25 * 60_000) ? ' · Cobertura parcial' : '';
+    ui('server-coverage').textContent = selected.samples + ' cotações inéditas · Primeira observação ' +
+      quoteClock.format(start) + ' · Última cotação ' + quoteClock.format(last) + coverage;
+    ui('status').textContent = selected.finished_at ? 'Sessão encerrada' : 'Agentes acompanhando o mercado';
+    ui('risk').textContent = 'PETR4 e VALE3 · Dinheiro fictício';
+    ui('day').textContent = selector.selectedOptions[0]?.textContent || selected.day;
+    showServerRows('server-agents', agents.data.map(agent => {
+      const position = agent.position_code ? ' · Posição aberta em ' + agent.position_code +
+        (selected.finished_at ? ' marcada pela última cotação' : '') : '';
+      const pending = agent.pending_side && !selected.finished_at ? ' · ' + agent.pending_side +
+        ' pendente em ' + agent.pending_code : '';
+      return label(agent.strategy) + ' · Resultado ' + money(agent.equity - initialCash) +
+        ' · Maior queda ' + money(agent.drawdown) + ' · ' + agent.closed + ' encerradas, ' +
+        agent.wins + ' com lucro' + position + pending;
+    }));
+    showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
+      quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
+      : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
+  } catch {
+    ui('server-status').textContent = 'Não foi possível consultar o histórico do servidor. Tente atualizar.';
+  } finally {
+    serverRequest = false;
+  }
+}
+
+ui('mode-server').addEventListener('click', () => switchAgencyMode('server'));
+ui('server-refresh').addEventListener('click', refreshServerDesk);
+ui('server-day').addEventListener('change', event => {
+  serverDay = event.target.value;
+  refreshServerDesk();
+});
+new MutationObserver(() => {
+  if (!agency.classList.contains('hidden') && mode === 'server') refreshServerDesk();
+}).observe(agency, { attributes: true, attributeFilter: ['class'] });
+
 syncPaperAccount();
-switchAgencyMode('live');
+switchAgencyMode('server');
