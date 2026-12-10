@@ -59,10 +59,11 @@ create table agencia_private.quotes (
   ts timestamptz not null,
   price bigint not null,
   opening bigint,
+  volume bigint,
   primary key(code, ts)
 );
 
-create function agencia_private.apply_quotes(payload jsonb, observed_at timestamptz)
+create or replace function agencia_private.apply_quotes(payload jsonb, observed_at timestamptz)
 returns void language plpgsql set search_path = '' as $$
 declare
   local_clock timestamp := observed_at at time zone 'America/Sao_Paulo';
@@ -86,6 +87,14 @@ declare
   entry_cost bigint;
   result_ratio numeric;
   note text;
+  v2 boolean := session_day >= date '2026-12-11';
+  volume_now bigint;
+  volume_ok boolean;
+  volatility numeric;
+  recent_avg numeric;
+  older_avg numeric;
+  last_exit timestamptz;
+  prior_losses integer;
 begin
   if extract(isodow from local_clock) > 5 or local_clock::time not between time '10:00' and time '17:54:59.999999'
      or jsonb_typeof(payload->'results') is distinct from 'array' then return; end if;
@@ -100,6 +109,7 @@ begin
       quote_time := (item->>'regularMarketTime')::timestamptz;
       quote_price := round((item->>'regularMarketPrice')::numeric * 100)::bigint;
       opening := round((item->>'regularMarketOpen')::numeric * 100)::bigint;
+      volume_now := case when (item->>'regularMarketVolume') ~ '^[0-9]{1,18}$' then (item->>'regularMarketVolume')::bigint else null end;
     exception when data_exception then continue;
     end;
     if quote_time is null or quote_price is null or quote_price not between 1 and 100000000
@@ -108,7 +118,7 @@ begin
       or (quote_time at time zone 'America/Sao_Paulo')::time not between time '10:00' and time '17:54:59.999999'
       or exists (select 1 from agencia_private.quotes where code = quote_code and ts >= quote_time)
     then continue; end if;
-    insert into agencia_private.quotes values (quote_code, quote_time, quote_price, opening) on conflict do nothing;
+    insert into agencia_private.quotes(code,ts,price,opening,volume) values (quote_code, quote_time, quote_price, opening,volume_now) on conflict do nothing;
     if found then
       fresh_codes := array_append(fresh_codes, quote_code);
       sample_total := sample_total + 1;
@@ -132,7 +142,7 @@ begin
           gross := ceil(quote.price * 1.0005)::bigint * 100;
           charge := round(gross / 1000.0);
           entry_cost := gross + charge;
-          if quote.ts - agent.pending_time > interval '15 minutes' or quote.price > agent.pending_price * 1.005 then
+          if (v2 and (quote.ts - agent.pending_time > interval '4 minutes' or quote.price > agent.pending_price * 1.002 or quote.price < agent.pending_price * .997 or local_clock::time >= time '17:20')) or quote.ts - agent.pending_time > interval '15 minutes' or quote.price > agent.pending_price * 1.005 then
             note := 'Compra descartada. Sinal vencido ou preço acima do limite.';
           elsif entry_cost > agent.cash * .70 then
             note := 'Compra bloqueada pelo limite de exposição.';
@@ -165,7 +175,7 @@ begin
     signal := null;
     if agent.position_code is not null then
       select * into quote from agencia_private.quotes where code = agent.position_code order by ts desc limit 1;
-      agent.equity := agent.cash + quote.price * 100;
+      agent.equity := agent.cash + case when v2 then greatest(1, floor(quote.price * .9995))::bigint * 100 - round(greatest(1, floor(quote.price * .9995))::bigint * 100 / 1000.0) else quote.price * 100 end;
       if agent.pending_code is null and agent.position_code = any(fresh_codes) then
         select array_agg(price order by ts desc) into marks from (
           select price,ts from agencia_private.quotes where code = agent.position_code
@@ -173,15 +183,19 @@ begin
         ) recent;
         gross := greatest(1, floor(quote.price * .9995))::bigint * 100;
         result_ratio := (gross - round(gross / 1000.0)) / agent.cost::numeric - 1;
-        if result_ratio <= -.03 or result_ratio >= .06 or (cardinality(marks) = 3 and marks[1] <= marks[3])
+        if (v2 and (result_ratio <= -.008 or result_ratio >= .016 or (cardinality(marks)=3 and marks[1]<marks[2] and marks[2]<marks[3]))) or (not v2 and (result_ratio <= -.03 or result_ratio >= .06 or (cardinality(marks) = 3 and marks[1] <= marks[3])))
            or local_clock::time >= time '17:40' then
           signal := quote;
           agent.pending_side := 'Venda';
           note := case when local_clock::time >= time '17:40' then 'Saída proposta para o fim da sessão.'
-            else 'Saída proposta por retorno ou reversão de tendência.' end;
+            else format('Saída proposta por retorno ou reversão de tendência. Retorno líquido estimado: %s%%.',round(result_ratio*100,2)) end;
         end if;
       end if;
     elsif agent.pending_code is null and local_clock::time < time '17:35' then
+      if v2 then
+        select max(quote_at) into last_exit from public.prisma_agencia_diario where day=session_day and strategy=agent.strategy and message like 'Vendeu %';
+        select count(*) into prior_losses from public.prisma_agencia_agentes where strategy=agent.strategy and day < session_day and day >= session_day-7 and closed>0 and wins=0;
+      end if;
       for candidate in
         select code, array_agg(price order by ts desc) as prices from (
           select q.*, row_number() over(partition by code order by ts desc) as row_num
@@ -193,12 +207,32 @@ begin
         select * into quote from agencia_private.quotes where code = candidate.code order by ts desc limit 1;
         marks := candidate.prices;
         if marks[1] >= marks[3] * 1.005 then
+          if v2 then
+            select avg(price) filter(where rn<=4), avg(price) filter(where rn>4),
+              (max(price)-min(price))/nullif(avg(price),0),
+              coalesce(max(volume) filter(where rn=1)>max(volume) filter(where rn=4),false)
+              into recent_avg,older_avg,volatility,volume_ok
+            from (select price,volume,row_number() over(order by ts desc) rn from agencia_private.quotes
+              where code=quote.code and ts<=quote.ts and ts>=quote.ts-interval '20 minutes' order by ts desc limit 12) q
+            having count(*)=12;
+            if agent.closed >= 3 or agent.closed-agent.wins>=2 or (agent.position_code is null and agent.cash < 995000)
+               or (last_exit is not null and quote.ts-last_exit<interval '15 minutes')
+               or local_clock::time < time '10:20' or local_clock::time >= time '17:20'
+               or recent_avg is null or older_avg is null or volatility is null or volatility > .025
+               or recent_avg <= older_avg * (case when prior_losses>=2 then 1.002 else 1.001 end)
+               or (agent.strategy='filtered' and not coalesce(volume_ok,false)) then
+              insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
+              values(session_day,agent.strategy,quote.ts,format('V2: entrada %s rejeitada; operações=%s, perdas=%s, média recente=%s, anterior=%s, amplitude=%s, volume confirmado=%s, sessões anteriores sem ganhos=%s.',quote.code,agent.closed,agent.closed-agent.wins,round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses));
+              continue;
+            end if;
+          end if;
           if agent.strategy = 'trend' or (marks[1] > marks[2] and marks[2] > marks[3] and marks[1] > quote.opening) then
             signal := quote;
             agent.pending_side := 'Compra';
             note := format('Compra proposta em %s. Alta de %s%% nas três últimas cotações%s.', quote.code,
               round((marks[1] / marks[3]::numeric - 1) * 100,2),
               case when agent.strategy = 'filtered' then ', com altas consecutivas e preço acima da abertura' else '' end);
+            if v2 then note := note || format(' V2: média recente %s vs %s; amplitude %s%%; volume confirmado %s; sessões sem ganhos %s.',round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses); end if;
             exit;
           else
             insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
