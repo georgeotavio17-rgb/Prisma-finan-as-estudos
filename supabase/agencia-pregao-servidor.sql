@@ -63,6 +63,59 @@ create table agencia_private.quotes (
   primary key(code, ts)
 );
 
+-- V3: auditable paper-trading adaptation; no real broker integration.
+create table if not exists agencia_private.learning_trades (
+  day date not null,
+  strategy text not null check(strategy in ('trend','filtered')),
+  code text not null check(code in ('PETR4','VALE3')),
+  exit_at timestamptz not null,
+  entry_cost bigint not null check(entry_cost>0),
+  net_proceeds bigint not null check(net_proceeds>=0),
+  primary key(day,strategy,exit_at),
+  foreign key(day,strategy) references public.prisma_agencia_agentes(day,strategy)
+);
+create table if not exists agencia_private.learning_profiles (
+  day date not null,
+  strategy text not null check(strategy in ('trend','filtered')),
+  code text not null check(code in ('PETR4','VALE3')),
+  trades integer not null,
+  sessions integer not null,
+  net_pnl bigint not null,
+  wins integer not null,
+  gross_gain bigint not null,
+  gross_loss bigint not null,
+  extra_threshold numeric not null check(extra_threshold in (0,.001)),
+  regime text not null check(regime in ('collecting','cautious','baseline')),
+  primary key(day,strategy,code),
+  foreign key(day,strategy) references public.prisma_agencia_agentes(day,strategy)
+);
+revoke all on agencia_private.learning_trades,agencia_private.learning_profiles from public,anon,authenticated;
+create or replace function agencia_private.prepare_learning(p_day date,p_strategy text,p_quote_at timestamptz)
+returns void language plpgsql set search_path='' as $learn$
+declare p_code text; n int; days int; pnl bigint; w int; gain bigint; loss bigint; mode text; extra numeric;
+begin
+  foreach p_code in array array['PETR4','VALE3'] loop
+    if exists(select 1 from agencia_private.learning_profiles where day=p_day and strategy=p_strategy and code=p_code) then continue; end if;
+    select count(*)::int,count(distinct t.day)::int,coalesce(sum(net_proceeds-entry_cost),0)::bigint,
+      count(*) filter(where net_proceeds>entry_cost)::int,
+      coalesce(sum(greatest(net_proceeds-entry_cost,0)),0)::bigint,
+      coalesce(sum(greatest(entry_cost-net_proceeds,0)),0)::bigint
+    into n,days,pnl,w,gain,loss
+    from agencia_private.learning_trades t join public.prisma_agencia_pregoes s on s.day=t.day
+    where t.strategy=p_strategy and t.code=p_code and t.day<p_day and s.finished_at is not null
+      and s.finished_at<p_quote_at
+      and t.day in(select day from public.prisma_agencia_pregoes where day<p_day and finished_at is not null and finished_at<p_quote_at order by day desc limit 30);
+    mode := case when n<20 or days<5 then 'collecting' when pnl<=0 or gain<loss*1.5 then 'cautious' else 'baseline' end;
+    extra := case when mode='cautious' then .001 else 0 end;
+    insert into agencia_private.learning_profiles values(p_day,p_strategy,p_code,n,days,pnl,w,gain,loss,extra,mode) on conflict do nothing;
+    if found then
+      insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
+      values(p_day,p_strategy,p_quote_at,format('V3 aprendizado %s: modo=%s, operações=%s, pregões=%s, P&L líquido R$ %s, acertos=%s, ganho bruto R$ %s, perda bruta R$ %s, confirmação adicional=%s p.p.',p_code,mode,n,days,round(pnl/100.0,2),w,round(gain/100.0,2),round(loss/100.0,2),extra*100));
+    end if;
+  end loop;
+end;
+$learn$;
+revoke all on function agencia_private.prepare_learning(date,text,timestamptz) from public,anon,authenticated;
 create or replace function agencia_private.apply_quotes(payload jsonb, observed_at timestamptz)
 returns void language plpgsql set search_path = '' as $$
 declare
@@ -95,6 +148,7 @@ declare
   older_avg numeric;
   last_exit timestamptz;
   prior_losses integer;
+  learned_extra numeric := 0;
 begin
   if extract(isodow from local_clock) > 5 or local_clock::time not between time '10:00' and time '17:54:59.999999'
      or jsonb_typeof(payload->'results') is distinct from 'array' then return; end if;
@@ -135,6 +189,7 @@ begin
   on conflict do nothing;
 
   for agent in select * from public.prisma_agencia_agentes where day = session_day for update loop
+    if v2 then perform agencia_private.prepare_learning(session_day,agent.strategy,newest); end if;
     if agent.pending_code = any(fresh_codes) then
       select * into quote from agencia_private.quotes where code = agent.pending_code order by ts desc limit 1;
       if quote.ts > agent.pending_time then
@@ -155,6 +210,10 @@ begin
         else
           gross := greatest(1, floor(quote.price * .9995))::bigint * 100;
           proceeds := gross - round(gross / 1000.0);
+          if v2 then
+            insert into agencia_private.learning_trades(day,strategy,code,exit_at,entry_cost,net_proceeds)
+            values(session_day,agent.strategy,quote.code,quote.ts,agent.cost,proceeds) on conflict do nothing;
+          end if;
           agent.cash := agent.cash + proceeds;
           agent.closed := agent.closed + 1;
           agent.wins := agent.wins + case when proceeds > agent.cost then 1 else 0 end;
@@ -208,6 +267,7 @@ begin
         marks := candidate.prices;
         if marks[1] >= marks[3] * 1.005 then
           if v2 then
+            select coalesce((select extra_threshold from agencia_private.learning_profiles where day=session_day and strategy=agent.strategy and code=quote.code),0) into learned_extra;
             select avg(price) filter(where rn<=4), avg(price) filter(where rn>4),
               (max(price)-min(price))/nullif(avg(price),0),
               coalesce(max(volume) filter(where rn=1)>max(volume) filter(where rn=4),false)
@@ -219,10 +279,10 @@ begin
                or (last_exit is not null and quote.ts-last_exit<interval '15 minutes')
                or local_clock::time < time '10:20' or local_clock::time >= time '17:20'
                or recent_avg is null or older_avg is null or volatility is null or volatility > .025
-               or recent_avg <= older_avg * (case when prior_losses>=2 then 1.002 else 1.001 end)
+               or recent_avg <= older_avg * ((case when prior_losses>=2 then 1.002 else 1.001 end) + learned_extra)
                or (agent.strategy='filtered' and not coalesce(volume_ok,false)) then
               insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
-              values(session_day,agent.strategy,quote.ts,format('V2: entrada %s rejeitada; operações=%s, perdas=%s, média recente=%s, anterior=%s, amplitude=%s, volume confirmado=%s, sessões anteriores sem ganhos=%s.',quote.code,agent.closed,agent.closed-agent.wins,round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses));
+              values(session_day,agent.strategy,quote.ts,format('V2: entrada %s rejeitada; operações=%s, perdas=%s, média recente=%s, anterior=%s, amplitude=%s, volume confirmado=%s, sessões anteriores sem ganhos=%s, confirmação adicional V3=%s.',quote.code,agent.closed,agent.closed-agent.wins,round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses,learned_extra));
               continue;
             end if;
           end if;
@@ -232,7 +292,7 @@ begin
             note := format('Compra proposta em %s. Alta de %s%% nas três últimas cotações%s.', quote.code,
               round((marks[1] / marks[3]::numeric - 1) * 100,2),
               case when agent.strategy = 'filtered' then ', com altas consecutivas e preço acima da abertura' else '' end);
-            if v2 then note := note || format(' V2: média recente %s vs %s; amplitude %s%%; volume confirmado %s; sessões sem ganhos %s.',round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses); end if;
+            if v2 then note := note || format(' V2: média recente %s vs %s; amplitude %s%%; volume confirmado %s; sessões sem ganhos %s; confirmação adicional V3=%s.',round(recent_avg,2),round(older_avg,2),round(volatility*100,2),coalesce(volume_ok,false),prior_losses,learned_extra); end if;
             exit;
           else
             insert into public.prisma_agencia_diario(day,strategy,quote_at,message)
