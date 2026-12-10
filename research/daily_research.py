@@ -42,6 +42,6 @@ def build_samples(rows):
 
 if __name__=='__main__':
     rows=json.load(open(sys.argv[1],encoding='utf-8'))
-    report=compare(build_samples(rows))
+    report=compare(build_samples(rows),tuple(sys.argv[2:4]) if len(sys.argv)==4 else None)
     report['horizon']='prior daily close to next session open-to-close; raw unadjusted prices; 100 shares; hypothetical non-portfolio P&L'
     print(json.dumps(report,allow_nan=False))
