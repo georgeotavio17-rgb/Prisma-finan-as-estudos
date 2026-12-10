@@ -447,7 +447,7 @@ agency.innerHTML = `
   <div class="card"><h2>Agente Pesquisador de IA</h2><p>Laboratório de estratégias: regressão logística, Random Forest e XGBoost. Avaliação independente, sem envio de ordens.</p><ul id="agency-server-research" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Seleção pela validação cronológica, com teste separado. P&amp;L hipotético em sinais de horizonte fixo, não um backtest de carteira.</small></div>
   <div class="card"><h2>Universo de mercado e qualidade dos dados</h2><p>Ativos em pesquisa separados dos ativos autorizados para operações simuladas.</p><ul id="agency-server-universe" aria-live="polite"><li>Aguardando dados.</li></ul><small>Controles: moeda, preço, abertura, horário, duplicatas, volume ausente e intervalos de cobertura. Cotações de teste não equivalem a dados de bolsa em tempo real certificados.</small></div>
   <div class="card"><h2>Motor de indicadores técnicos</h2><p>Observações de intervalos concluídos de 5 minutos · indicadores indisponíveis durante aquecimento ou lacunas.</p><ul id="agency-server-indicators" aria-live="polite"><li>Aguardando dados.</li></ul><small>ATR observado e VWAP aproximado a partir de cotações amostradas; não são indicadores certificados de negócios da B3.</small></div>
-  <div class="card"><h2>Histórico diário e backtesting</h2><p>Importação de arquivos COTAHIST autorizados (ZIP/TXT). Histórico diário separado da simulação intradiária.</p><ul id="agency-server-history"><li>Aguardando importação.</li></ul><small>Preços brutos sujeitos a eventos societários. Backtests históricos não são resultados operacionais.</small></div>
+  <div class="card"><h2>Histórico diário e backtesting</h2><p>Importação de arquivos COTAHIST autorizados (ZIP/TXT). Histórico diário separado da simulação intradiária.</p><ul id="agency-server-history"><li>Aguardando importação.</li></ul><h3>Indicadores diários — último registro</h3><ul id="agency-server-daily-indicators"></ul><h3>Experimentos históricos</h3><ul id="agency-server-backtest"></ul><small>Preços brutos sujeitos a eventos societários. Backtests históricos não são resultados operacionais.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
 <div id="agency-live" hidden>
@@ -1296,6 +1296,8 @@ async function refreshServerDesk() {
       showServerRows('server-universe', ['Aguardando primeiro relatório de mercado.']);
       showServerRows('server-indicators', ['Aguardando dados.']);
       showServerRows('server-history', ['Aguardando importação.']);
+      showServerRows('server-daily-indicators', ['Aguardando dados.']);
+      showServerRows('server-backtest', ['Aguardando experimento.']);
       return;
     }
     selector.disabled = false;
@@ -1304,7 +1306,7 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal, supervisor, ml, research, universe, quality, indicators, history] = await Promise.all([
+    const [agents, journal, supervisor, ml, research, universe, quality, indicators, history, dailyIndicators, backtest] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
@@ -1316,6 +1318,8 @@ async function refreshServerDesk() {
       client.from('prisma_agencia_qualidade').select('*').eq('day',selected.day),
       client.from('prisma_agencia_indicadores').select('*').eq('day',selected.day).order('bar_end',{ascending:false}).limit(200),
       client.from('prisma_agencia_historico_status').select('*').order('code'),
+      client.from('prisma_agencia_indicadores_diarios').select('*').order('day',{ascending:false}).limit(100),
+      client.from('prisma_agencia_backtest_diario').select('dataset,report').order('evaluated_at',{ascending:false}).limit(1).maybeSingle(),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1382,6 +1386,17 @@ async function refreshServerDesk() {
     showServerRows('server-indicators', indicators.error ? ['Indicadores indisponíveis.'] : !latestIndicators.size ? ['Aguardando intervalos válidos de 5 minutos.'] : [...latestIndicators.values()].map(r=>
       r.code+' · '+quoteClock.format(Date.parse(r.bar_end))+' · RSI '+fmt(r.rsi14)+' · SMA20 '+fmt(r.sma20)+' · MACD '+fmt(r.macd,4)+' / sinal '+fmt(r.macd_signal,4)+' · Bollinger '+fmt(r.bollinger_lower)+'–'+fmt(r.bollinger_upper)+' · ATR observado '+fmt(r.atr14_observed,4)+' · VWAP aproximado '+fmt(r.vwap_proxy,4)+' · '+(r.quality==='warming_up'?'Aquecimento':r.quality==='partial_volume'?'Volume parcial':'Observado')));
     showServerRows('server-history', history.error ? ['Cobertura histórica indisponível.'] : !(history.data || []).length ? ['Aguardando importação.'] : history.data.map(r=>r.code+' · '+r.records+' registros'+(r.first_day?' · '+r.first_day+' a '+r.last_day:' · aguardando arquivo autorizado')));
+    const latestDaily = new Map();
+    for(const r of (dailyIndicators.data || [])) if(!latestDaily.has(r.code)) latestDaily.set(r.code,r);
+    showServerRows('server-daily-indicators', dailyIndicators.error ? ['Indicadores diários indisponíveis.'] : !latestDaily.size ? ['Aguardando histórico.'] : [...latestDaily.values()].map(r=>r.code+' · '+r.day+' · RSI '+fmt(r.rsi14)+' · SMA20 '+fmt(r.sma20)+' · MACD '+fmt(r.macd,4)+' · ATR '+fmt(r.atr14,4)));
+    const daily=backtest.data?.report;
+    showServerRows('server-backtest', backtest.error ? ['Relatório indisponível.'] : !daily ? ['Aguardando avaliação histórica.'] : [
+      backtest.data.dataset+' · '+daily.records+' registros · estratégia diária SMA20 (100 ações, custos estimados)',
+      ...daily.trend.results.map(r=>r.code+' · '+r.trades+' operações · '+r.wins+' ganhos · P&L hipotético '+money(r.net_pnl_cents)),
+      'Machine Learning diário: '+daily.ml.samples+' amostras · '+daily.ml.test_n+' no teste separado',
+      ...daily.ml.models.map(m=>m.name+' · Brier '+fmt(m.test.brier,4)+' · Acerto '+fmt(m.test.accuracy*100,1)+'% · P&L hipotético '+money(m.test.net_pnl_cents)),
+      'Referência constante · Brier '+fmt(daily.ml.baseline.test.brier,4)+' · sem promoção automática.'
+    ]);
     if(lab?.technical_experiment){
       const e=lab.technical_experiment;
       const extra=e.augmented?.status==='evaluated' ? e.augmented.models.map(m=>m.name+' com indicadores · Brier de teste '+fmt(m.test.brier,4)+' · P&L hipotético '+money(m.test.net_pnl_cents)) : ['Experimento com indicadores: aguardando amostras pareadas.'];
