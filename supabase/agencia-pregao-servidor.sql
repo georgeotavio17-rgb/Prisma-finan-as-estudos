@@ -775,3 +775,47 @@ where m.status='labeled';
 revoke all on agencia_private.ml_research_features from public,anon,authenticated;
 select cron.schedule('prisma-dev-indicators','*/5 13-22 * * 1-5','select agencia_private.indicator_tick()');
 select agencia_private.indicator_tick();
+
+-- Historical diagnostics: daily data separate from intraday.
+create table public.prisma_agencia_indicadores_diarios (
+ code text not null references public.prisma_agencia_universo(code), day date not null,
+ sma20 numeric,rsi14 numeric,macd numeric,macd_signal numeric,bollinger_upper numeric,bollinger_lower numeric,atr14 numeric,average_trade_price numeric,
+ primary key(code,day)
+);
+alter table public.prisma_agencia_indicadores_diarios enable row level security;
+revoke all on public.prisma_agencia_indicadores_diarios from public,anon,authenticated;
+grant select on public.prisma_agencia_indicadores_diarios to authenticated;
+create policy "read daily research indicators" on public.prisma_agencia_indicadores_diarios for select to authenticated using(true);
+create table public.prisma_agencia_backtest_diario (
+ dataset text primary key, evaluated_at timestamptz not null default now(),report jsonb not null
+);
+alter table public.prisma_agencia_backtest_diario enable row level security;
+revoke all on public.prisma_agencia_backtest_diario from public,anon,authenticated;
+grant select on public.prisma_agencia_backtest_diario to authenticated;
+create policy "read daily experimental backtest" on public.prisma_agencia_backtest_diario for select to authenticated using(true);
+create function agencia_private.refresh_daily_indicators()
+returns void language plpgsql set search_path='' as $daily$
+declare u record;r record;n int;prev numeric;cp numeric;delta numeric;g numeric;l numeric;ga numeric;la numeric;tr numeric;atr numeric;e12 numeric;e26 numeric;mac numeric;sig numeric;closes numeric[];sma numeric;sd numeric;rs numeric;
+begin
+ for u in select distinct code from agencia_private.daily_history loop
+ n:=0;prev:=null;ga:=0;la:=0;atr:=0;e12:=null;e26:=null;sig:=null;closes:=array[]::numeric[];
+ for r in select * from agencia_private.daily_history where code=u.code order by day loop
+ n:=n+1;cp:=r.close_cents;closes:=array_append(closes,cp);if cardinality(closes)>20 then closes:=closes[2:21];end if;
+ tr:=case when prev is null then r.high_cents-r.low_cents else greatest(r.high_cents-r.low_cents,abs(r.high_cents-prev),abs(r.low_cents-prev)) end;
+ if n<=14 then atr:=atr+tr/14;else atr:=round((atr*13+tr)/14,10);end if;
+ if prev is not null then delta:=cp-prev;g:=greatest(delta,0);l:=greatest(-delta,0);
+ if n<=15 then ga:=ga+g/14;la:=la+l/14;else ga:=round((ga*13+g)/14,10);la:=round((la*13+l)/14,10);end if;end if;
+ e12:=case when e12 is null then cp else round(e12+(cp-e12)*2/13,10) end;
+ e26:=case when e26 is null then cp else round(e26+(cp-e26)*2/27,10) end;
+ mac:=e12-e26;if n>=26 then sig:=case when sig is null then mac else round(sig+(mac-sig)*2/10,10) end;end if;
+ sma:=null;sd:=null;rs:=null;if cardinality(closes)=20 then select avg(x),stddev_pop(x) into sma,sd from unnest(closes) x;end if;
+ if n>=15 then rs:=case when ga=0 and la=0 then 50 when la=0 then 100 else 100-100/(1+ga/la) end;end if;
+ insert into public.prisma_agencia_indicadores_diarios values(u.code,r.day,round(sma/100,4),round(rs,2),case when n>=26 then round(mac/100,4) end,case when n>=34 then round(sig/100,4) end,round((sma+2*sd)/100,4),round((sma-2*sd)/100,4),case when n>=14 then round(atr/100,4) end,round(r.turnover_cents::numeric/nullif(r.volume_qty,0)/100,4))
+ on conflict(code,day) do update set sma20=excluded.sma20,rsi14=excluded.rsi14,macd=excluded.macd,macd_signal=excluded.macd_signal,bollinger_upper=excluded.bollinger_upper,bollinger_lower=excluded.bollinger_lower,atr14=excluded.atr14,average_trade_price=excluded.average_trade_price;
+ prev:=cp;
+ end loop;end loop;
+end;
+$daily$;
+revoke all on function agencia_private.refresh_daily_indicators() from public,anon,authenticated;
+select agencia_private.refresh_daily_indicators();
+select agencia_private.refresh_daily_history_status();
