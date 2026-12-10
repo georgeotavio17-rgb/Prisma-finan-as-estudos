@@ -538,3 +538,13 @@ revoke all on function agencia_private.ml_predict(double precision[],double prec
 
 select cron.schedule('prisma-dev-ml-lab','*/5 13-22 * * 1-5','select agencia_private.ml_tick()');
 select agencia_private.ml_tick();
+
+-- AI Researcher reports: no ability to place orders or alter strategy parameters.
+create table if not exists public.prisma_agencia_pesquisa (
+ day date primary key, evaluated_at timestamptz not null default now(), report jsonb not null,
+ check(jsonb_typeof(report)='object')
+);
+alter table public.prisma_agencia_pesquisa enable row level security;
+revoke all on public.prisma_agencia_pesquisa from public,anon,authenticated;
+grant select on public.prisma_agencia_pesquisa to authenticated;
+create policy "read simulated research" on public.prisma_agencia_pesquisa for select to authenticated using(true);
