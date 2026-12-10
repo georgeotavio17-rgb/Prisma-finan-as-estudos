@@ -387,7 +387,18 @@ agency.innerHTML = `
 #agencia .agency-office{background:radial-gradient(ellipse at top right,#26466b,transparent 65%),#101d31;color:#f5fbff;border-radius:20px;padding:clamp(18px,4vw,34px);margin-bottom:16px}
 #agencia .agency-office p,#agencia .agency-office small{color:#bacde0}
 #agencia .agency-scene{position:relative;overflow:hidden;border-radius:16px;isolation:isolate;background:#0b1425;border:1px solid #40536a}
-#agencia .agency-room{display:block;width:100%;height:auto;aspect-ratio:940 / 540}
+#agencia .agency-room{display:block;width:100%;height:auto;aspect-ratio:940 / 540;cursor:grab;touch-action:pan-y}
+#agencia .agency-room:active{cursor:grabbing}
+#agencia .agency-controlbar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#agencia .agency-controlbar button{background:#203a52;color:#eaf3ff;border:1px solid #57728a;border-radius:9px;padding:9px 12px;min-height:42px}
+#agencia .agency-controlbar button[aria-pressed="true"]{border-color:#e5c57e;color:#ffe2a7;background:#334b5b}
+#agencia .agency-controlbar button:disabled{opacity:.4;cursor:not-allowed}
+#agencia .agency-scene-caption{margin:10px 0;color:#c8d8e8;font-size:.88rem}
+#agencia .agency-activity-banner{background:#132942;border:1px solid #456c8a;border-left:4px solid #d7b66d;border-radius:10px;padding:12px;margin:10px 0;color:#e9f4ff}
+#agencia .agency-activity-banner strong{color:#f4dca2;display:block;margin-bottom:4px}
+#agencia .agency-activity-banner span{display:block;font-size:.9rem}
+#agencia .agency-hotspot[data-animation="event"]{border-color:#f7c66a;background:#745727;box-shadow:0 0 12px #e3b65099}
+#agencia .agency-hotspot[data-animation="meeting"]{border-color:#b5a8ef;background:#453b6b}
 #agencia .agency-hotspots{position:absolute;top:0;left:0;width:100%;aspect-ratio:940 / 540;pointer-events:none}
 #agencia .agency-hotspot{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;display:flex;align-items:center;gap:5px;max-width:145px;min-height:28px;padding:5px 9px;background:#101e31ed;color:#f2f6ff;border:1px solid #bca06b;border-radius:7px;font-size:11px;white-space:nowrap;box-shadow:0 2px 9px #0008}
 #agencia .agency-hotspot[aria-pressed="true"]{border-color:#e7c98c;background:#29435b;box-shadow:0 0 0 2px #d8b66c66}
@@ -438,9 +449,17 @@ agency.innerHTML = `
     <div class="agency-camera">
       <button id="agency-left" type="button" aria-label="Girar escritório à esquerda">↶</button>
       <button id="agency-right" type="button" aria-label="Girar escritório à direita">↷</button>
+      <button id="agency-zoom-out" type="button" aria-label="Diminuir zoom">−</button><button id="agency-zoom-in" type="button" aria-label="Aumentar zoom">+</button><button id="agency-camera-reset" type="button" aria-label="Restaurar câmera">⌂</button>
     </div>
   </div>
-  <p><small>Selecione uma estação ou um agente abaixo para consultar a atividade registrada no servidor.</small></p>
+  <div class="agency-controlbar" role="group" aria-label="Controles do escritório animado">
+    <button id="agency-office-play" type="button" aria-pressed="true">⏸ Pausar animação</button>
+    <button id="agency-office-meeting" type="button" aria-pressed="false">◉ Reunião demonstrativa</button>
+    <button id="agency-office-replay-events" type="button" aria-pressed="false" disabled>▶ Reproduzir decisões</button>
+    <button id="agency-office-follow" type="button" aria-pressed="false" disabled>◎ Seguir agente</button>
+  </div>
+  <div class="agency-activity-banner" aria-live="polite"><strong id="agency-office-live-title">Escritório · animação ilustrativa</strong><span id="agency-office-live-event">Selecione um agente, arraste a sala para girar ou reúna a equipe. A movimentação visual não executa operações.</span></div>
+  <p class="agency-scene-caption"><small>Arraste horizontalmente para girar, use +/− para aproximar e clique em um personagem. Reproduzir decisões encena os registros reais do pregão selecionado; reunião e gestos são demonstrativos.</small></p>
   <div class="agency-agent-grid" id="agency-office-agents" role="group" aria-label="Agentes do escritório"></div>
   <section class="agency-agent-detail" id="agency-office-detail" aria-label="Detalhes do agente" hidden><h2 id="agency-office-name"></h2><p id="agency-office-meta" class="office-meta" role="status"></p><ul id="agency-office-events"></ul><button id="agency-office-close" type="button">Fechar detalhes</button></section>
   <div class="agency-desks">
@@ -753,10 +772,12 @@ function drawOffice() {
   const radians = camera * Math.PI / 180;
   const sin = Math.sin(radians);
   const cos = Math.cos(radians);
-  const scale = 2.98;
+  const scale = 2.98*officeZoom;
+  const followed=officeFollow&&officeSelection?officeMotion[officeSelection]:null;
+  const fx=followed?followed.x:0,fz=followed?followed.z:0;
   const project = ([x, y, z]) => [
-    width * .51 + (x * cos - z * sin) * scale,
-    height * .56 + ((x * sin + z * cos) * .46 - y * .89) * scale,
+    width * .51 + ((x-fx) * cos - (z-fz) * sin) * scale,
+    height * .56 + (((x-fx) * sin + (z-fz) * cos) * .46 - y * .89) * scale,
   ];
   const depth = ([x, y, z]) => (x * sin + z * cos) * .89 + y * .46;
   const palette = {
@@ -871,15 +892,40 @@ function drawOffice() {
     box(x+36, 18.5, z+11, 2.8, 3, 3, 'green');
     box(x+18, 0, z+24, 7, 8, 7, 'frame');
     box(x+14, 8, z+21, 15, 2, 12, 'navy');
-    box(x+16, 10, z+22, 11, 12, 8, material);
-    box(x+14, 12, z+19, 3, 7, 8, material);
-    box(x+26, 12, z+19, 3, 7, 8, material);
-    box(x+18, 22, z+22, 7, 7, 7, 'skin');
-    box(x+17.7, 28, z+21.7, 7.6, 2, 7.6, 'hair');
+    // Character is rendered separately so it can leave the station.
     box(x+14, 10, z+31, 15, 12, 3, 'navy');
     box(x+15, 20, z+33.5, 13, 1, .7, material);
   }
 
+  function avatar(agent,index){
+    const m=officeMotion[agent.id],x=m.x,z=m.z,phase=officeVisualTime*.007+index*1.4;
+    const event=officeVisualTime<(officePulse[agent.id]||0);
+    if(m.seated){
+      const bob=officeAnimating?Math.sin(phase)*.45:0;
+      const arm=officeAnimating?Math.sin(phase*2)*1.7:0;
+      box(x-5.5,10,z-3,11,12,8,agent.material);
+      box(x-7.5,12,z-7+arm,3,7,8,agent.material);
+      box(x+4.5,12,z-7-arm,3,7,8,agent.material);
+      box(x-7,18,z-9+arm,3,2.2,3,'skin');
+      box(x+5,18,z-9-arm,3,2.2,3,'skin');
+      box(x-3.5,22+bob,z-2.5,7,7,7,'skin');
+      box(x-3.8,28+bob,z-2.8,7.6,2,7.6,'hair');
+      if(event)box(x-3,33+bob,z-2,6,2,3,'light');
+    } else {
+      const walking=m.path.length>0;
+      const step=walking?Math.sin(phase*1.8)*2.3:0;
+      const bob=walking?Math.abs(Math.sin(phase*1.8))*.9:Math.sin(phase)*.25;
+      box(x-4,0,z-2+step,3.5,11,4,'navy');
+      box(x+.5,0,z-2-step,3.5,11,4,'navy');
+      box(x-5,10+bob,z-3,10,13,7,agent.material);
+      box(x-7.5,12+bob,z-3-step,2.8,9,3,agent.material);
+      box(x+4.8,12+bob,z-3+step,2.8,9,3,agent.material);
+      box(x-7.5,10+bob,z-3-step,2.8,3,3,'skin');
+      box(x+4.8,10+bob,z-3+step,2.8,3,3,'skin');
+      box(x-3.5,23+bob,z-2.5,7,7,7,'skin');
+      box(x-3.8,29+bob,z-2.8,7.6,2,7.6,'hair');
+    }
+  }
   ctx.clearRect(0, 0, width, height);
   const shade = ctx.createRadialGradient(width*.53,height*.48,0,width*.53,height*.48,width*.55);
   shade.addColorStop(0,'#304e67');
@@ -935,13 +981,18 @@ function drawOffice() {
   box(-24,52,-47,48,1.3,3,'light');
   plant(-88,26); plant(82,-35); plant(82,35);
   for(const agent of officeAgents) station(agent.x,agent.z,agent.short,agent.material,symbol);
+  officeAgents.forEach(avatar);
   flush();
+  if(officeMeeting){
+    const [mx,my]=project([0,1,9]);ctx.save();ctx.strokeStyle='#e5bd75';ctx.lineWidth=2;ctx.beginPath();ctx.ellipse(mx,my,60*officeZoom,14*officeZoom,0,0,Math.PI*2);ctx.stroke();ctx.restore();
+  }
   for(const agent of officeAgents){
-    const [px,py]=project([agent.x+22,32,agent.z+24]);
-    const corners=[[agent.x,0,agent.z],[agent.x+44,0,agent.z+34],[agent.x,34,agent.z],[agent.x+44,34,agent.z+34],[agent.x+44,0,agent.z],[agent.x,0,agent.z+34],[agent.x+44,34,agent.z],[agent.x,34,agent.z+34]].map(project);
+    const m=officeMotion[agent.id];
+    const [px,py]=project([m.x,34,m.z]);
+    const corners=[[m.x-12,0,m.z-10],[m.x+12,0,m.z+10],[m.x-12,35,m.z-10],[m.x+12,35,m.z+10],[m.x+12,0,m.z-10],[m.x-12,0,m.z+10],[m.x+12,35,m.z-10],[m.x-12,35,m.z+10]].map(project);
     officeHitAreas[agent.id]={x:px,y:py,minX:Math.min(...corners.map(p=>p[0])),maxX:Math.max(...corners.map(p=>p[0])),minY:Math.min(...corners.map(p=>p[1])),maxY:Math.max(...corners.map(p=>p[1]))};
     const button=ui('office-hotspots').querySelector('[data-agent="'+agent.id+'"]');
-    if(button){button.style.left=(px/width*100)+'%';button.style.top=(py/height*100)+'%';}
+    if(button){button.style.left=(px/width*100)+'%';button.style.top=(py/height*100)+'%';button.style.visibility=px<0||px>width||py<10||py>height?'hidden':'visible';button.dataset.animation=officeVisualTime<(officePulse[agent.id]||0)?'event':officeMeeting?'meeting':'idle';}
   }
 }
 
@@ -953,6 +1004,71 @@ const officeAgents=[
   {id:'quant',name:'Estrategista Quantitativo',short:'ESTRATEGISTA',material:'navy',x:34,z:-32,role:'Investigação de estratégias e testes históricos'}
 ];
 let officeSelection=null;
+const officeMotion=Object.fromEntries(officeAgents.map(a=>[a.id,{x:a.x+21.5,z:a.z+25,seated:true,path:[]}]));
+let officeAnimating=true,officeMeeting=false,officeFollow=false,officeZoom=1,officeVisualTime=0,officeLastFrame=0;
+let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map();
+const officePulse={};
+const reducedMotion=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if(reducedMotion)officeAnimating=false;
+function officeBanner(title,message){ui('office-live-title').textContent=title;ui('office-live-event').textContent=message;}
+function officeControlState(){
+ ui('office-play').textContent=officeAnimating?'⏸ Pausar animação':'▶ Retomar animação';ui('office-play').setAttribute('aria-pressed',String(officeAnimating));
+ ui('office-meeting').textContent=officeMeeting?'↩ Voltar às mesas':'◉ Reunião demonstrativa';ui('office-meeting').setAttribute('aria-pressed',String(officeMeeting));
+ ui('office-replay-events').disabled=mode!=='server'||!officeReplay.length;ui('office-replay-events').textContent=officeReplayActive?'■ Parar reprodução':'▶ Reproduzir decisões';ui('office-replay-events').setAttribute('aria-pressed',String(officeReplayActive));
+ ui('office-follow').disabled=!officeSelection;ui('office-follow').textContent=officeFollow?'◎ Visão geral':'◎ Seguir agente';ui('office-follow').setAttribute('aria-pressed',String(officeFollow));
+}
+function officeSetMeeting(active){
+ officeMeeting=active;officeReplayActive=false;officeAnimating=true;
+ for(const [i,a] of officeAgents.entries()){
+  const m=officeMotion[a.id],home={x:a.x+21.5,z:a.z+25};
+  const lane=a.id==='trend'?-18:a.id==='filtered'?8:home.x;
+  const destination={x:-28+i*14,z:9};
+  m.seated=false;
+  m.path=active?[{x:lane,z:home.z},{x:lane,z:9},destination]:[{x:lane,z:9},{x:lane,z:home.z},home];
+ }
+ officeBanner(active?'Reunião demonstrativa':'Retorno demonstrativo às estações',active?'Os cinco personagens caminham até a área de reunião. Esta cena não é uma reunião real dos agentes.':'Os personagens estão voltando às estações; nenhuma ordem é executada.');
+ officeControlState();
+}
+function officeAdvance(dt){
+ for(const a of officeAgents){
+  const m=officeMotion[a.id];const target=m.path[0];if(!target)continue;
+  const dx=target.x-m.x,dz=target.z-m.z,dist=Math.hypot(dx,dz),step=dt*.023;
+  if(dist<=step){m.x=target.x;m.z=target.z;m.path.shift();if(!m.path.length&&!officeMeeting)m.seated=true;}
+  else{m.x+=dx/dist*step;m.z+=dz/dist*step;}
+ }
+ if(officeReplayActive&&officeVisualTime>=officeReplayNext){
+  const entry=officeReplay[officeReplayIndex++];
+  if(!entry){officeReplayActive=false;officeBanner('Reprodução encerrada','Todos os eventos disponíveis deste pregão foram exibidos.');officeControlState();}
+  else{officePulse[entry.id]=officeVisualTime+2600;officeBanner('Reprodução de registro · '+entry.name,entry.stamp+' · '+entry.message);officeReplayNext=officeVisualTime+2700;}
+ }
+}
+function officeFrame(ts){
+ const visible=!document.hidden&&!agency.classList.contains('hidden')&&!agency.closest('#appView').classList.contains('hidden');
+ if(!visible){officeLastFrame=ts;}
+ else if(officeAnimating&&ts-officeLastFrame>=40){const dt=Math.min(100,Math.max(0,ts-officeLastFrame));officeLastFrame=ts;officeVisualTime+=dt;officeAdvance(dt);drawOffice();}
+ else if(!officeAnimating)officeLastFrame=ts;
+ if(typeof window.requestAnimationFrame==='function')window.requestAnimationFrame(officeFrame);
+}
+function officeStartLoop(){if(typeof window.requestAnimationFrame==='function')window.requestAnimationFrame(officeFrame);}
+function officeIngestEvents(selected,journal,sup,research,quant,stamp){
+ const items=journal.filter(e=>e.strategy==='trend'||e.strategy==='filtered').map(e=>({id:e.strategy,name:officeAgents.find(a=>a.id===e.strategy).name,stamp:stamp(e.quote_at),at:e.quote_at,message:e.message}));
+ const onDay=t=>t&&new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Cuiaba',dateStyle:'short'}).format(new Date(t))===selected.day;
+ if(sup?.length){const t=sup.map(r=>r.evaluated_at).sort().at(-1);items.push({id:'supervisor',name:'Supervisor',at:t,stamp:stamp(t),message:'Relatório de risco registrado.'});}
+ if(onDay(research?.evaluated_at))items.push({id:'research',name:'Pesquisador de IA',at:research.evaluated_at,stamp:stamp(research.evaluated_at),message:'Relatório de pesquisa registrado: '+(research.report?.status==='evaluated'?'modelos avaliados':'coleta de dados')+'.'});
+ if(onDay(quant?.evaluated_at))items.push({id:'quant',name:'Estrategista Quantitativo',at:quant.evaluated_at,stamp:stamp(quant.evaluated_at),message:'Relatório quantitativo registrado.'});
+ const sorted=items.filter(e=>e.at).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+ if(officeReplayDay!==selected.day){officeReplayActive=false;officeReplayIndex=0;officeLastEvents.clear();officeReplayDay=selected.day;}
+ if(!officeReplayActive)officeReplay=sorted;
+ const latest=new Map();for(const item of sorted)latest.set(item.id,item);
+ for(const item of latest.values()){
+  const key=item.at+'|'+item.message,prev=officeLastEvents.get(item.id);
+  if(prev&&prev!==key&&Date.parse(item.at)>Date.parse(prev.split('|')[0])&&!officeMeeting&&!officeReplayActive){
+   officePulse[item.id]=officeVisualTime+4500;officeBanner('Novo registro · '+item.name,item.stamp+' · '+item.message);
+  }
+  officeLastEvents.set(item.id,key);
+ }
+ officeControlState();
+}
 const officeHitAreas={};
 let officeReports={};
 let officeContext='Aguardando consulta ao servidor.';
@@ -976,7 +1092,7 @@ function renderOfficeDetails(){
   ui('office-meta').textContent=a.role+' · '+(mode==='server'?(d?.meta||officeContext):'Selecione Pregão no servidor para acompanhar registros reais.');
   showServerRows('office-events',d?.rows?.length?d.rows:[mode==='server'?'Nenhuma atividade registrada disponível nesta consulta.':'Este modo é uma simulação local ou replay; as estações representam os agentes do servidor.']);
 }
-function selectOfficeAgent(id){officeSelection=id;renderOfficeDetails();}
+function selectOfficeAgent(id){officeSelection=id;renderOfficeDetails();officeControlState();drawOffice();}
 for(const [i,a] of officeAgents.entries()){
   const hot=document.createElement('button');hot.type='button';hot.className='agency-hotspot';hot.dataset.agent=a.id;hot.setAttribute('aria-label','Abrir '+a.name);
   const num=document.createElement('span');num.className='office-number';num.textContent=String(i+1);
@@ -986,13 +1102,26 @@ for(const [i,a] of officeAgents.entries()){
   const name=document.createElement('strong');name.textContent=(i+1)+'. '+a.name;const status=document.createElement('small');status.textContent='Aguardando dados';
   tile.append(name,status);tile.addEventListener('click',()=>selectOfficeAgent(a.id));ui('office-agents').append(tile);
 }
-ui('office-close').addEventListener('click',()=>{officeSelection=null;renderOfficeDetails();});
-ui('room').addEventListener('click',event=>{const canvas=ui('room'),r=canvas.getBoundingClientRect();if(!r.width||!r.height)return;const x=(event.clientX-r.left)*canvas.width/r.width,y=(event.clientY-r.top)*canvas.height/r.height;const choices=Object.entries(officeHitAreas).filter(([,b])=>x>=b.minX&&x<=b.maxX&&y>=b.minY&&y<=b.maxY).sort(([,a],[,b])=>Math.hypot(x-a.x,y-a.y)-Math.hypot(x-b.x,y-b.y));if(choices.length)selectOfficeAgent(choices[0][0]);});
+ui('office-close').addEventListener('click',()=>{officeSelection=null;officeFollow=false;renderOfficeDetails();officeControlState();drawOffice();});
+ui('room').addEventListener('click',event=>{if(officeDragged)return;const canvas=ui('room'),r=canvas.getBoundingClientRect();if(!r.width||!r.height)return;const x=(event.clientX-r.left)*canvas.width/r.width,y=(event.clientY-r.top)*canvas.height/r.height;const choices=Object.entries(officeHitAreas).filter(([,b])=>x>=b.minX&&x<=b.maxX&&y>=b.minY&&y<=b.maxY).sort(([,a],[,b])=>Math.hypot(x-a.x,y-a.y)-Math.hypot(x-b.x,y-b.y));if(choices.length)selectOfficeAgent(choices[0][0]);});
 let camera = 38;
+let officeDrag=null,officeDragged=false;
 function rotate(delta) {
-  camera = Math.max(22, Math.min(64, camera + delta));
+  camera = Math.max(12, Math.min(78, camera + delta));
   drawOffice();
 }
+const roomCanvas=ui('room');
+roomCanvas.addEventListener('pointerdown',e=>{if(e.button!==0)return;officeDrag={id:e.pointerId,x:e.clientX,last:e.clientX};officeDragged=false;roomCanvas.setPointerCapture?.(e.pointerId);});
+roomCanvas.addEventListener('pointermove',e=>{if(!officeDrag||officeDrag.id!==e.pointerId)return;if(Math.abs(e.clientX-officeDrag.x)>5)officeDragged=true;if(officeDragged){rotate((e.clientX-officeDrag.last)*.22);officeDrag.last=e.clientX;}});
+function stopOfficeDrag(){officeDrag=null;setTimeout(()=>{officeDragged=false;},100);}
+roomCanvas.addEventListener('pointerup',stopOfficeDrag);roomCanvas.addEventListener('pointercancel',stopOfficeDrag);
+ui('zoom-in').addEventListener('click',()=>{officeZoom=Math.min(1.65,officeZoom+.15);drawOffice();});
+ui('zoom-out').addEventListener('click',()=>{officeZoom=Math.max(.65,officeZoom-.15);drawOffice();});
+ui('camera-reset').addEventListener('click',()=>{officeZoom=1;camera=38;officeFollow=false;officeControlState();drawOffice();});
+ui('office-play').addEventListener('click',()=>{officeAnimating=!officeAnimating;officeControlState();drawOffice();});
+ui('office-meeting').addEventListener('click',()=>officeSetMeeting(!officeMeeting));
+ui('office-follow').addEventListener('click',()=>{if(!officeSelection)return;officeFollow=!officeFollow;officeZoom=officeFollow?1.4:1;officeControlState();drawOffice();});
+ui('office-replay-events').addEventListener('click',()=>{if(officeReplayActive){officeReplayActive=false;officeBanner('Reprodução interrompida','Nenhuma operação foi enviada.');officeControlState();return;}if(!officeReplay.length)return;if(officeMeeting)officeSetMeeting(false);officeReplayActive=true;officeReplayIndex=0;officeReplayNext=officeVisualTime;officeAnimating=true;officeControlState();officeAdvance(0);drawOffice();});
 ui('left').addEventListener('click', () => rotate(-15));
 ui('right').addEventListener('click', () => rotate(15));
 new MutationObserver(() => {
@@ -1289,7 +1418,8 @@ function switchAgencyMode(next) {
   pauseLive();
   clearInterval(serverRefreshId);
   mode = next;
-  renderOfficeDetails();
+  if(next!=='server'){officeReplayActive=false;officeBanner('Escritório · animação ilustrativa','Este modo não reproduz eventos do servidor.');}
+  renderOfficeDetails();officeControlState();
   ui('server').hidden = next !== 'server';
   ui('mode-server').setAttribute('aria-pressed', String(next === 'server'));
   ui('live').hidden = next !== 'live';
@@ -1369,7 +1499,7 @@ async function refreshServerDesk() {
       showServerRows('server-daily-indicators', ['Aguardando dados.']);
       showServerRows('server-backtest', ['Aguardando experimento.']);
       showServerRows('server-quant', ['Aguardando relatório.']);
-      officeReports={};officeContext='Nenhum pregão registrado.';renderOfficeDetails();
+      officeReports={};officeReplay=[];officeReplayActive=false;officeContext='Nenhum pregão registrado.';renderOfficeDetails();officeControlState();
       return;
     }
     selector.disabled = false;
@@ -1514,12 +1644,13 @@ async function refreshServerDesk() {
       'Nenhuma estratégia é promovida automaticamente.']};
     else officeReports.quant={status:'Sem relatório',meta:'Rotina semanal; não há confirmação de execução neste momento.',rows:['Aguardando avaliação quantitativa.']};
     renderOfficeDetails();
+    officeIngestEvents(selected,journal.data,sup,research.error?null:research.data,quant.error?null:quant.data,stamp);
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
   } catch {
     ui('server-status').textContent = 'Não foi possível consultar o histórico do servidor. Tente atualizar.';
-    officeReports={};officeContext='Consulta ao servidor indisponível.';renderOfficeDetails();
+    officeReports={};officeReplay=[];officeReplayActive=false;officeContext='Consulta ao servidor indisponível.';renderOfficeDetails();officeControlState();
   } finally {
     serverRequest = false;
   }
@@ -1537,3 +1668,4 @@ new MutationObserver(() => {
 
 syncPaperAccount();
 switchAgencyMode('server');
+officeControlState();officeStartLoop();
