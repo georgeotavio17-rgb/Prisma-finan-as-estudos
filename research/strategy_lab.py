@@ -13,7 +13,7 @@ from xgboost import XGBClassifier
 
 VERSION = 'research-v2'
 
-def evaluate(rows, use_technical=False):
+def evaluate(rows, use_technical=False, split_dates=None):
     clean = []
     seen = set()
     for r in rows:
@@ -38,7 +38,7 @@ def evaluate(rows, use_technical=False):
     if len(days) < 12:
         return report
     block = max(3, int(len(days)*.2))
-    val_start, test_start = days[-2*block], days[-block]
+    val_start, test_start = (tuple(date.fromisoformat(x) for x in split_dates) if split_dates else (days[-2*block], days[-block]))
     train = [r for r in clean if r[0] < val_start]
     val = [r for r in clean if val_start <= r[0] < test_start]
     test = [r for r in clean if r[0] >= test_start]
@@ -68,13 +68,13 @@ def evaluate(rows, use_technical=False):
     report['note']='Candidate selected only on validation Brier; untouched test reported separately. No live orders, no automatic promotion. Fixed-horizon hypothetical P&L is not a portfolio backtest.'
     return report
 
-def compare(rows):
-    main=evaluate(rows)
+def compare(rows, split_dates=None):
+    main=evaluate(rows, split_dates=split_dates)
     paired=[]
     for r in rows:
         t=np.asarray(r.get('technical'),dtype=float)
         if t.shape==(6,) and np.isfinite(t).all(): paired.append(r)
-    main['technical_experiment']={'samples':len(paired),'original':evaluate(paired),'augmented':evaluate(paired,True)}
+    main['technical_experiment']={'samples':len(paired),'original':evaluate(paired,split_dates=split_dates),'augmented':evaluate(paired,True,split_dates=split_dates)}
     return main
 
 if __name__=='__main__':
