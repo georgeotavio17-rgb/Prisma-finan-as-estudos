@@ -122,16 +122,16 @@ export function createHQ(host, agents, callbacks) {
     box(3.45,.12,1.48,m.wood,g,0,.84,0,.04);
     for(const xx of [-1.54,1.54]){box(.09,.79,1.27,m.metal,g,xx,.40,0,.02);}
     box(3.20,.23,.07,m.darkWood,g,0,.65,-.67);
-    box(1.0,.05,.42,m.black,g,0,.93,.32,.025);
-    for(let j=0;j<7;j++)for(let k=0;k<3;k++)box(.07,.018,.045,m.wall2,g,-.30+j*.09,.963,.25+k*.08,.004).castShadow=false;
-    box(.11,.045,.18,m.black,g,.70,.93,.34,.02);
+    box(1.0,.05,.38,m.black,g,0,.93,.51,.025);
+    for(let j=0;j<7;j++)for(let k=0;k<3;k++)box(.07,.018,.045,m.wall2,g,-.30+j*.09,.963,.42+k*.08,.004).castShadow=false;
+    box(.11,.045,.18,m.black,g,.70,.93,.51,.02);
     for(const xx of [-.79,.79]){box(.33,.04,.27,m.black,g,xx,.93,-.22,.02);box(.07,.30,.07,m.metal,g,xx,1.10,-.25);}
     const sc1=screen(1.30,.72,g,-.78,1.55,-.36,a.short);
     const sc2=screen(1.30,.72,g,.78,1.55,-.36,'STATUS');
     box(.32,.035,.25,m.white,g,-1.31,.93,.34,.01);box(.03,.035,.21,m.gold,g,-1.24,.96,.34);
     cylinder(.10,.19,m.pot,g,1.33,.99,.34);
-    chair(g,-.05,1.48);
-    const p=group(root,(a.x+21.5)*.1,0,(a.z+25)*.1);p.userData.agent=a.id;selectables.push(p);
+    chair(g,-.05,1.05);
+    const p=group(root,(a.x+21.5)*.1,0,(a.z+20.5)*.1);p.userData.agent=a.id;selectables.push(p);
     // Articulated, stylized human anatomy, distinct clothing and features.
     const body=group(p,0,.84,0);
     sphere(.24,.34,.135,coat,body,0,.25,0);
@@ -197,8 +197,8 @@ export function createHQ(host, agents, callbacks) {
       const pulse=state.visualTime<(state.pulse[a.id]||0);
       const wave=state.animating?Math.sin(phase):0;actor.body.position.y=motion.seated?.58:.84+(walking?Math.abs(wave)*.035:Math.sin(phase)*.008);
       actor.head.rotation.y=motion.seated?wave*.10:wave*.12;
-      for(const arm of actor.arms){arm.arm.rotation.x=motion.seated?-.97+wave*.10*arm.s:walking?wave*.55*arm.s:state.meeting?.08+wave*.12*arm.s:0;arm.fore.rotation.x=motion.seated?-1.05:walking?-.16:state.meeting?-.35:0;}
-      for(const l of actor.legs){l.leg.position.y=motion.seated?.59:.84;l.leg.rotation.x=motion.seated?-Math.PI/2:walking?wave*.48*l.s:0;l.shin.rotation.x=motion.seated?Math.PI/2:walking?Math.max(0,-wave*l.s)*.36:0;}
+      for(const arm of actor.arms){arm.arm.rotation.x=motion.seated?1.15+wave*.055*arm.s:walking?wave*.55*arm.s:state.meeting?.30+wave*.24*arm.s:0;arm.fore.rotation.x=motion.seated?.65+wave*.055*arm.s:walking?.16:state.meeting?.55:0;}
+      for(const l of actor.legs){l.leg.position.y=motion.seated?.52:.84;l.leg.rotation.x=motion.seated?Math.PI/2:walking?wave*.48*l.s:0;l.shin.rotation.x=motion.seated?-Math.PI/2:walking?-Math.max(0,-wave*l.s)*.36:0;l.shin.scale.y=motion.seated?1.35:1;}
       actor.halo.visible=pulse||state.selected===a.id;actor.halo.material.color.setHex(pulse?0xffcf63:0x72d4c3);
       const d=state.reports?.[a.id];screenDraw(actor.sc1,[d?.status||'Aguardando dados',d?.rows?.[0]||'Sem registro nesta consulta'],pulse?'#f2c96c':'#7bd9bc');
       screenDraw(actor.sc2,[d?.rows?.[1]||'Dados do servidor',state.meeting?'Reunião demonstrativa':'Simulação financeira']);
