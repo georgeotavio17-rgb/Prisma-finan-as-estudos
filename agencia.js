@@ -443,7 +443,7 @@ agency.innerHTML = `
     <button id="agency-mode-live" type="button" aria-pressed="false">Teste no navegador</button>
     <button id="agency-mode-replay" type="button" aria-pressed="false">Replay histórico</button>
   </div>
-  <div class="agency-scene">
+  <div class="agency-scene" id="agency-hq-host">
     <canvas class="agency-room" id="agency-room" width="940" height="540" role="img" aria-label="Escritório 3D do Prisma com cinco estações de trabalho"></canvas>
     <div class="agency-hotspots" id="agency-office-hotspots" role="group" aria-label="Selecionar estação do agente"></div>
     <div class="agency-camera">
@@ -452,6 +452,7 @@ agency.innerHTML = `
       <button id="agency-zoom-out" type="button" aria-label="Diminuir zoom">−</button><button id="agency-zoom-in" type="button" aria-label="Aumentar zoom">+</button><button id="agency-camera-reset" type="button" aria-label="Restaurar câmera">⌂</button>
     </div>
   </div>
+  <p id="agency-hq-status" class="agency-scene-caption" role="status">Preparando Prisma HQ tridimensional…</p>
   <div class="agency-controlbar" role="group" aria-label="Controles do escritório animado">
     <button id="agency-office-play" type="button" aria-pressed="true">⏸ Pausar animação</button>
     <button id="agency-office-meeting" type="button" aria-pressed="false">◉ Reunião demonstrativa</button>
@@ -766,6 +767,12 @@ ui('reset').addEventListener('click', () => {
   reset();
 });
 function drawOffice() {
+  if(officeHQ){
+    try{
+      const points=officeHQ.render({camera,zoom:officeZoom,follow:officeFollow,selected:officeSelection,motion:officeMotion,pulse:officePulse,visualTime:officeVisualTime,animating:officeAnimating,meeting:officeMeeting,reports:mode==='server'?officeReports:{},bannerTitle:ui('office-live-title').textContent,bannerMessage:ui('office-live-event').textContent});
+      if(points){for(const a of officeAgents){const p=points[a.id],b=ui('office-hotspots').querySelector('[data-agent="'+a.id+'"]');if(b&&p){b.style.left=p.x+'%';b.style.top=p.y+'%';b.style.visibility=p.visible?'visible':'hidden';b.dataset.animation=officeVisualTime<(officePulse[a.id]||0)?'event':officeMeeting?'meeting':'idle';}}return;}
+    }catch(error){officeHQFallback('Renderização tridimensional indisponível.');}
+  }
   const canvas = ui('room');
   const ctx = canvas.getContext('2d');
   const { width, height } = canvas;
@@ -1004,6 +1011,9 @@ const officeAgents=[
   {id:'quant',name:'Estrategista Quantitativo',short:'ESTRATEGISTA',material:'navy',x:34,z:-32,role:'Investigação de estratégias e testes históricos'}
 ];
 let officeSelection=null;
+let officeHQ=null;
+function officeHQFallback(reason){if(officeHQ){officeHQ.dispose();officeHQ=null;}ui('hq-host').querySelector('.agency-hq-canvas')?.remove();ui('room').style.display='block';ui('hq-status').textContent=reason+' · Visual clássico mantido.';}
+async function initOfficeHQ(){try{const {createHQ}=await import('./hq3d.bundle.js');officeHQ=createHQ(ui('hq-host'),officeAgents,{select:selectOfficeAgent,rotate,zoom:delta=>{officeZoom=Math.max(.65,Math.min(1.65,officeZoom+delta));drawOffice();},fallback:reason=>{officeHQFallback(reason);drawOffice();}});ui('room').style.display='none';ui('hq-status').textContent='PRISMA HQ · motor tridimensional WebGL · personagens e monitores interativos';drawOffice();}catch(error){officeHQFallback('WebGL não disponível neste dispositivo ou módulo não carregado.');drawOffice();}}
 const officeMotion=Object.fromEntries(officeAgents.map(a=>[a.id,{x:a.x+21.5,z:a.z+25,seated:true,path:[]}]));
 let officeAnimating=true,officeMeeting=false,officeFollow=false,officeZoom=1,officeVisualTime=0,officeLastFrame=0;
 let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map();
@@ -1645,6 +1655,7 @@ async function refreshServerDesk() {
     else officeReports.quant={status:'Sem relatório',meta:'Rotina semanal; não há confirmação de execução neste momento.',rows:['Aguardando avaliação quantitativa.']};
     renderOfficeDetails();
     officeIngestEvents(selected,journal.data,sup,research.error?null:research.data,quant.error?null:quant.data,stamp);
+    drawOffice();
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
@@ -1668,4 +1679,4 @@ new MutationObserver(() => {
 
 syncPaperAccount();
 switchAgencyMode('server');
-officeControlState();officeStartLoop();
+officeControlState();officeStartLoop();initOfficeHQ();
