@@ -455,11 +455,12 @@ agency.innerHTML = `
   <p id="agency-hq-status" class="agency-scene-caption" role="status">Preparando Prisma HQ tridimensional…</p>
   <div class="agency-controlbar" role="group" aria-label="Controles do escritório animado">
     <button id="agency-office-play" type="button" aria-pressed="true">⏸ Pausar animação</button>
+    <button id="agency-office-auto" type="button" aria-pressed="true">● Rotina automática ligada</button>
     <button id="agency-office-meeting" type="button" aria-pressed="false">◉ Reunião demonstrativa</button>
     <button id="agency-office-replay-events" type="button" aria-pressed="false" disabled>▶ Reproduzir decisões</button>
     <button id="agency-office-follow" type="button" aria-pressed="false" disabled>◎ Seguir agente</button>
   </div>
-  <div class="agency-activity-banner" aria-live="polite"><strong id="agency-office-live-title">Escritório · animação ilustrativa</strong><span id="agency-office-live-event">Selecione um agente, arraste a sala para girar ou reúna a equipe. A movimentação visual não executa operações.</span></div>
+  <div class="agency-activity-banner" aria-live="polite"><strong id="agency-office-live-title">Escritório · animação ilustrativa</strong><span id="agency-office-live-event">A equipe inicia interações visuais automaticamente. Movimentos demonstrativos são identificados; eventos registrados aparecem separadamente.</span></div>
   <p class="agency-scene-caption"><small>Arraste horizontalmente para girar, use +/− para aproximar e clique em um personagem. Reproduzir decisões encena os registros reais do pregão selecionado; reunião e gestos são demonstrativos.</small></p>
   <div class="agency-agent-grid" id="agency-office-agents" role="group" aria-label="Agentes do escritório"></div>
   <section class="agency-agent-detail" id="agency-office-detail" aria-label="Detalhes do agente" hidden><h2 id="agency-office-name"></h2><p id="agency-office-meta" class="office-meta" role="status"></p><ul id="agency-office-events"></ul><button id="agency-office-close" type="button">Fechar detalhes</button></section>
@@ -769,7 +770,7 @@ ui('reset').addEventListener('click', () => {
 function drawOffice() {
   if(officeHQ){
     try{
-      const points=officeHQ.render({camera,zoom:officeZoom,follow:officeFollow,selected:officeSelection,motion:officeMotion,pulse:officePulse,visualTime:officeVisualTime,animating:officeAnimating,meeting:officeMeeting,reports:mode==='server'?officeReports:{},bannerTitle:ui('office-live-title').textContent,bannerMessage:ui('office-live-event').textContent});
+      const points=officeHQ.render({camera,zoom:officeZoom,follow:officeFollow,selected:officeSelection,motion:officeMotion,pulse:officePulse,visualTime:officeVisualTime,animating:officeAnimating,meeting:officeMeeting||!!officeAutoConversation,reports:mode==='server'?officeReports:{},bannerTitle:ui('office-live-title').textContent,bannerMessage:ui('office-live-event').textContent});
       if(points){for(const a of officeAgents){const p=points[a.id],b=ui('office-hotspots').querySelector('[data-agent="'+a.id+'"]');if(b&&p){b.style.left=p.x+'%';b.style.top=p.y+'%';b.style.visibility=p.visible?'visible':'hidden';b.dataset.animation=officeVisualTime<(officePulse[a.id]||0)?'event':officeMeeting?'meeting':'idle';}}return;}
     }catch(error){officeHQFallback('Renderização tridimensional indisponível.');}
   }
@@ -897,11 +898,11 @@ function drawOffice() {
     box(x+9, 18.5, z+13, 17, .8, 4, 'frame');
     box(x+30, 18.5, z+14, 5, .8, 3, 'linen');
     box(x+36, 18.5, z+11, 2.8, 3, 3, 'green');
-    box(x+18, 0, z+24, 7, 8, 7, 'frame');
-    box(x+14, 8, z+21, 15, 2, 12, 'navy');
+    box(x+18, 0, z+19.5, 7, 8, 7, 'frame');
+    box(x+14, 8, z+16.5, 15, 2, 12, 'navy');
     // Character is rendered separately so it can leave the station.
-    box(x+14, 10, z+31, 15, 12, 3, 'navy');
-    box(x+15, 20, z+33.5, 13, 1, .7, material);
+    box(x+14, 10, z+26.5, 15, 12, 3, 'navy');
+    box(x+15, 20, z+29, 13, 1, .7, material);
   }
 
   function avatar(agent,index){
@@ -1014,27 +1015,50 @@ let officeSelection=null;
 let officeHQ=null;
 function officeHQFallback(reason){if(officeHQ){officeHQ.dispose();officeHQ=null;}ui('hq-host').querySelector('.agency-hq-canvas')?.remove();ui('room').style.display='block';ui('hq-status').textContent=reason+' · Visual clássico mantido.';}
 async function initOfficeHQ(){try{const {createHQ}=await import('./hq3d.bundle.js');officeHQ=createHQ(ui('hq-host'),officeAgents,{select:selectOfficeAgent,rotate,zoom:delta=>{officeZoom=Math.max(.65,Math.min(1.65,officeZoom+delta));drawOffice();},fallback:reason=>{officeHQFallback(reason);drawOffice();}});ui('room').style.display='none';ui('hq-status').textContent='PRISMA HQ · motor tridimensional WebGL · personagens e monitores interativos';drawOffice();}catch(error){officeHQFallback('WebGL não disponível neste dispositivo ou módulo não carregado.');drawOffice();}}
-const officeMotion=Object.fromEntries(officeAgents.map(a=>[a.id,{x:a.x+21.5,z:a.z+25,seated:true,path:[]}]));
+const officeMotion=Object.fromEntries(officeAgents.map(a=>[a.id,{x:a.x+21.5,z:a.z+20.5,seated:true,targetSeated:true,path:[]}]));
 let officeAnimating=true,officeMeeting=false,officeFollow=false,officeZoom=1,officeVisualTime=0,officeLastFrame=0;
-let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map();
+let officeAuto=true,officeAutoConversation=null,officeAutoNext=4500,officeAutoCycle=0;const officeEventQueue=[];
+let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map(),officeBaselineReady=false;
 const officePulse={};
 const reducedMotion=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(reducedMotion)officeAnimating=false;
 function officeBanner(title,message){ui('office-live-title').textContent=title;ui('office-live-event').textContent=message;}
 function officeControlState(){
  ui('office-play').textContent=officeAnimating?'⏸ Pausar animação':'▶ Retomar animação';ui('office-play').setAttribute('aria-pressed',String(officeAnimating));
+ ui('office-auto').textContent=officeAuto?'● Rotina automática ligada':'○ Rotina automática desligada';ui('office-auto').setAttribute('aria-pressed',String(officeAuto));
  ui('office-meeting').textContent=officeMeeting?'↩ Voltar às mesas':'◉ Reunião demonstrativa';ui('office-meeting').setAttribute('aria-pressed',String(officeMeeting));
  ui('office-replay-events').disabled=mode!=='server'||!officeReplay.length;ui('office-replay-events').textContent=officeReplayActive?'■ Parar reprodução':'▶ Reproduzir decisões';ui('office-replay-events').setAttribute('aria-pressed',String(officeReplayActive));
  ui('office-follow').disabled=!officeSelection;ui('office-follow').textContent=officeFollow?'◎ Visão geral':'◎ Seguir agente';ui('office-follow').setAttribute('aria-pressed',String(officeFollow));
 }
+function officeRoute(id,returning,destination){
+ const a=officeAgents.find(a=>a.id===id),m=officeMotion[id],home={x:a.x+21.5,z:a.z+20.5};
+ const lane=id==='trend'?-18:id==='filtered'?8:id==='supervisor'?-17:home.x;
+ m.seated=false;m.targetSeated=returning;
+ m.path=returning?[{x:lane,z:9},{x:lane,z:home.z},home]:[{x:lane,z:home.z},{x:lane,z:9},destination];
+}
+function officeAutoReturn(){if(!officeAutoConversation)return;for(const id of officeAutoConversation.ids)officeRoute(id,true);officeAutoConversation.stage='returning';}
+function officeAutoStart(event){
+ const pairs=[['research','quant'],['trend','supervisor'],['filtered','research'],['quant','supervisor'],['trend','filtered']];
+ const ids=event?[event.id,event.id==='supervisor'?'research':'supervisor']:pairs[officeAutoCycle++%pairs.length];
+ officeAutoConversation={ids,event,stage:'walking',until:0};
+ ids.forEach((id,i)=>officeRoute(id,false,{x:i===0?-10:10,z:9}));
+ const names=ids.map(id=>officeAgents.find(a=>a.id===id).name).join(' e ');
+ officeBanner(event?'Encenação de registro real · '+event.name:'Rotina visual automática · demonstrativa',event?event.stamp+' · '+event.message:' '+names+' se deslocam para uma breve interação ilustrativa.');
+}
+function officeAutoTick(){
+ const a=officeAutoConversation;
+ if(a){
+  if(a.stage==='walking'&&a.ids.every(id=>!officeMotion[id].path.length)){a.stage='talking';a.until=officeVisualTime+5000;officeBanner(a.event?'Encenação de registro real · '+a.event.name:'Interação automática · demonstrativa',a.event?a.event.message+' · representação visual, não comunicação real.':'Os personagens conversam simbolicamente; nenhuma atividade operacional é inventada.');}
+  if(a.stage==='talking'&&officeVisualTime>=a.until){officeAutoReturn();officeBanner('Retorno automático às mesas','Os personagens retornam ao trabalho visual; os processos do servidor continuam independentes.');}
+  if(a.stage==='returning'&&a.ids.every(id=>officeMotion[id].seated)){officeAutoConversation=null;officeAutoNext=officeVisualTime+9000;officeBanner('Escritório · rotina autônoma','Aguardando novos registros ou próxima interação visual.');}
+  return;
+ }
+ if(officeAuto&&!officeMeeting&&!officeReplayActive&&officeAgents.every(v=>officeMotion[v.id].seated)&&(officeEventQueue.length||officeVisualTime>=officeAutoNext))officeAutoStart(officeEventQueue.shift()||null);
+}
 function officeSetMeeting(active){
- officeMeeting=active;officeReplayActive=false;officeAnimating=true;
+ officeAutoConversation=null;officeAutoNext=officeVisualTime+10000;officeMeeting=active;officeReplayActive=false;officeAnimating=true;
  for(const [i,a] of officeAgents.entries()){
-  const m=officeMotion[a.id],home={x:a.x+21.5,z:a.z+25};
-  const lane=a.id==='trend'?-18:a.id==='filtered'?8:home.x;
-  const destination={x:-28+i*14,z:9};
-  m.seated=false;
-  m.path=active?[{x:lane,z:home.z},{x:lane,z:9},destination]:[{x:lane,z:9},{x:lane,z:home.z},home];
+  const destination={x:-28+i*14,z:9};officeRoute(a.id,!active,destination);
  }
  officeBanner(active?'Reunião demonstrativa':'Retorno demonstrativo às estações',active?'Os cinco personagens caminham até a área de reunião. Esta cena não é uma reunião real dos agentes.':'Os personagens estão voltando às estações; nenhuma ordem é executada.');
  officeControlState();
@@ -1043,9 +1067,10 @@ function officeAdvance(dt){
  for(const a of officeAgents){
   const m=officeMotion[a.id];const target=m.path[0];if(!target)continue;
   const dx=target.x-m.x,dz=target.z-m.z,dist=Math.hypot(dx,dz),step=dt*.023;
-  if(dist<=step){m.x=target.x;m.z=target.z;m.path.shift();if(!m.path.length&&!officeMeeting)m.seated=true;}
+  if(dist<=step){m.x=target.x;m.z=target.z;m.path.shift();if(!m.path.length)m.seated=m.targetSeated;}
   else{m.x+=dx/dist*step;m.z+=dz/dist*step;}
  }
+ officeAutoTick();
  if(officeReplayActive&&officeVisualTime>=officeReplayNext){
   const entry=officeReplay[officeReplayIndex++];
   if(!entry){officeReplayActive=false;officeBanner('Reprodução encerrada','Todos os eventos disponíveis deste pregão foram exibidos.');officeControlState();}
@@ -1067,16 +1092,17 @@ function officeIngestEvents(selected,journal,sup,research,quant,stamp){
  if(onDay(research?.evaluated_at))items.push({id:'research',name:'Pesquisador de IA',at:research.evaluated_at,stamp:stamp(research.evaluated_at),message:'Relatório de pesquisa registrado: '+(research.report?.status==='evaluated'?'modelos avaliados':'coleta de dados')+'.'});
  if(onDay(quant?.evaluated_at))items.push({id:'quant',name:'Estrategista Quantitativo',at:quant.evaluated_at,stamp:stamp(quant.evaluated_at),message:'Relatório quantitativo registrado.'});
  const sorted=items.filter(e=>e.at).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
- if(officeReplayDay!==selected.day){officeReplayActive=false;officeReplayIndex=0;officeLastEvents.clear();officeReplayDay=selected.day;}
+ if(officeReplayDay!==selected.day){officeReplayActive=false;officeReplayIndex=0;officeLastEvents.clear();officeReplayDay=selected.day;officeEventQueue.length=0;officeBaselineReady=false;}
  if(!officeReplayActive)officeReplay=sorted;
  const latest=new Map();for(const item of sorted)latest.set(item.id,item);
  for(const item of latest.values()){
   const key=item.at+'|'+item.message,prev=officeLastEvents.get(item.id);
-  if(prev&&prev!==key&&Date.parse(item.at)>Date.parse(prev.split('|')[0])&&!officeMeeting&&!officeReplayActive){
-   officePulse[item.id]=officeVisualTime+4500;officeBanner('Novo registro · '+item.name,item.stamp+' · '+item.message);
+  if((prev?prev!==key&&Date.parse(item.at)>Date.parse(prev.split('|')[0]):officeBaselineReady)&&!officeMeeting&&!officeReplayActive){
+   officePulse[item.id]=officeVisualTime+4500;officeEventQueue.push(item);if(officeEventQueue.length>6)officeEventQueue.shift();officeBanner('Novo registro · '+item.name,item.stamp+' · '+item.message);
   }
   officeLastEvents.set(item.id,key);
  }
+ officeBaselineReady=true;
  officeControlState();
 }
 const officeHitAreas={};
@@ -1129,9 +1155,10 @@ ui('zoom-in').addEventListener('click',()=>{officeZoom=Math.min(1.65,officeZoom+
 ui('zoom-out').addEventListener('click',()=>{officeZoom=Math.max(.65,officeZoom-.15);drawOffice();});
 ui('camera-reset').addEventListener('click',()=>{officeZoom=1;camera=38;officeFollow=false;officeControlState();drawOffice();});
 ui('office-play').addEventListener('click',()=>{officeAnimating=!officeAnimating;officeControlState();drawOffice();});
+ui('office-auto').addEventListener('click',()=>{officeAuto=!officeAuto;if(!officeAuto&&officeAutoConversation)officeAutoReturn();if(officeAuto)officeAutoNext=officeVisualTime+500;officeControlState();});
 ui('office-meeting').addEventListener('click',()=>officeSetMeeting(!officeMeeting));
 ui('office-follow').addEventListener('click',()=>{if(!officeSelection)return;officeFollow=!officeFollow;officeZoom=officeFollow?1.4:1;officeControlState();drawOffice();});
-ui('office-replay-events').addEventListener('click',()=>{if(officeReplayActive){officeReplayActive=false;officeBanner('Reprodução interrompida','Nenhuma operação foi enviada.');officeControlState();return;}if(!officeReplay.length)return;if(officeMeeting)officeSetMeeting(false);officeReplayActive=true;officeReplayIndex=0;officeReplayNext=officeVisualTime;officeAnimating=true;officeControlState();officeAdvance(0);drawOffice();});
+ui('office-replay-events').addEventListener('click',()=>{if(officeReplayActive){officeReplayActive=false;officeBanner('Reprodução interrompida','Nenhuma operação foi enviada.');officeControlState();return;}if(!officeReplay.length)return;if(officeMeeting)officeSetMeeting(false);if(officeAutoConversation){officeAutoReturn();officeAutoConversation=null;}officeReplayActive=true;officeReplayIndex=0;officeReplayNext=officeVisualTime;officeAnimating=true;officeControlState();officeAdvance(0);drawOffice();});
 ui('left').addEventListener('click', () => rotate(-15));
 ui('right').addEventListener('click', () => rotate(15));
 new MutationObserver(() => {
