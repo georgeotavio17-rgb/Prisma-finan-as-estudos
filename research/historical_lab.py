@@ -15,11 +15,11 @@ def parse_line(line, filename, digest):
     line = line.rstrip(b'\r\n')
     if line[:2] != b'01':
         return None
-    if len(line) != 245:
-        raise ValueError('Invalid COTAHIST record length')
-    code = line[12:24].decode('ascii').strip()
+    code = line[12:24].decode('ascii','replace').strip()
     if code not in ASSETS or line[24:27] != b'010':
         return None
+    if len(line) != 245:
+        raise ValueError('Invalid selected COTAHIST record length')
     if line[52:56].strip() != b'R$' or int(line[210:217]) != 1:
         raise ValueError('Unsupported currency or quotation factor')
     day = datetime.strptime(line[2:10].decode('ascii'), '%Y%m%d').date().isoformat()
