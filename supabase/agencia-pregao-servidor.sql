@@ -819,3 +819,97 @@ $daily$;
 revoke all on function agencia_private.refresh_daily_indicators() from public,anon,authenticated;
 select agencia_private.refresh_daily_indicators();
 select agencia_private.refresh_daily_history_status();
+
+-- Strategist v1: predefined hypotheses, independent historical evaluation only.
+create table public.prisma_agencia_estrategista (
+ run_day date primary key, evaluated_at timestamptz not null, report jsonb not null
+);
+alter table public.prisma_agencia_estrategista enable row level security;
+revoke all on public.prisma_agencia_estrategista from public,anon,authenticated;
+grant select on public.prisma_agencia_estrategista to authenticated;
+create policy "read quantitative research" on public.prisma_agencia_estrategista for select to authenticated using(true);
+create function agencia_private.quantitative_strategist(p_now timestamptz default statement_timestamp())
+returns void language plpgsql set search_path='' as $quant$
+declare result jsonb; coverage int; max_day date; n_assets int; run_day date:=(p_now at time zone 'America/Cuiaba')::date;
+begin
+ select count(*),max(day),count(distinct code) into coverage,max_day,n_assets from agencia_private.daily_history where day<run_day;
+ if coverage=0 then return; end if;
+ with raw as (
+ select code,day,open_cents,high_cents,low_cents,close_cents,volume_qty,
+ lag(close_cents) over w as prev,
+ lag(close_cents,5) over w as prev5,
+ lag(close_cents,20) over w as prev20,
+ avg(close_cents) over (partition by code order by day rows between 19 preceding and current row) sma20,
+ stddev_pop(close_cents) over (partition by code order by day rows between 19 preceding and current row) sd20,
+ avg(volume_qty) over (partition by code order by day rows between 19 preceding and current row) vol20,
+ max(high_cents) over (partition by code order by day rows between 20 preceding and 1 preceding) high20,
+ count(*) over (partition by code order by day rows between 20 preceding and current row) obs
+ from agencia_private.daily_history where day<run_day window w as(partition by code order by day)
+ ), features as (
+ select *,close_cents::numeric/nullif(prev5,0)-1 r5,close_cents::numeric/nullif(prev20,0)-1 r20,
+ (close_cents-sma20)/nullif(sd20,0) z,volume_qty/nullif(vol20,0) vr,
+ max(abs(close_cents::numeric/nullif(prev,0)-1)) over(partition by code order by day rows between 19 preceding and current row) max_jump
+ from raw
+ ), hypotheses as (
+ select f.code,f.day,f.open_cents,f.close_cents,h.name,
+ coalesce(h.signal and f.obs>=21 and f.max_jump<=.20,false) signal
+ from features f cross join lateral (values
+ ('SMA20',f.close_cents>f.sma20),
+ ('Reversão média',f.z< -1.5),
+ ('Momentum 20d',f.r20>.05),
+ ('Rompimento 20d',f.close_cents>f.high20),
+ ('Momentum + volume',f.r5>.025 and f.vr>1.5),
+ ('Reversão curta',f.r5< -.05),
+ ('Momentum seletivo',f.r20>.10 and f.vr>1.5),
+ ('Rompimento + volume',f.close_cents>f.high20 and f.vr>1.5),
+ ('Reversão extrema',f.z< -2),
+ ('Tendência moderada',f.close_cents>f.sma20 and f.r20 between .02 and .08),
+ ('Referência comprada',true)
+ ) h(name,signal)
+ ), timed as (
+ select *,lag(signal) over(partition by code,name order by day) as selected from hypotheses
+ ), daily as (
+ select name,day,count(*) filter(where selected)::int as trades,
+ coalesce(avg(close_cents::numeric/open_cents*.9995/1.0005*.999/1.001-1) filter(where selected),0) ret,
+ coalesce(avg(close_cents::numeric/open_cents*.999/1.001*.998/1.002-1) filter(where selected),0) stress
+ from timed group by name,day
+ ), periods as (
+ select *,case when day<'2025-01-01' then 'train' when day<'2026-01-01' then 'validation' when day<='2026-12-09' then 'diagnostic' when day>'2026-12-10' then 'forward' else 'excluded' end period from daily
+ ), equity as (
+ select *,exp(sum(ln(1+ret)) over(partition by name,period order by day)) equity from periods where period<>'excluded'
+ ), risk as (
+ select *,equity/greatest(1,max(equity) over(partition by name,period order by day))-1 dd from equity
+ ), metrics as (
+ select name,period,count(*)::int days,count(*) filter(where trades>0)::int active_days,sum(trades)::int signals,
+ round((exp(sum(ln(1+ret)))-1)*100,4) return_pct,
+ round((exp(sum(ln(1+stress)))-1)*100,4) stress_pct,
+ round(min(dd)*100,4) drawdown_pct,
+ round(avg(ret)/nullif(stddev_samp(ret),0)*sqrt(252::numeric),4) sharpe,
+ round(sum(greatest(ret,0))/nullif(sum(greatest(-ret,0)),0),4) profit_factor,
+ round(avg(ret)*100,6) mean_daily_pct
+ from risk group by name,period
+ ), grouped as (
+ select name,jsonb_object_agg(period,to_jsonb(metrics)-'name'-'period') periods from metrics group by name
+ ), verdicts as (
+ select name,periods,
+ case when name='Referência comprada' then 'benchmark'
+ when coalesce((periods->'train'->>'return_pct')::numeric,0)>0
+ and coalesce((periods->'validation'->>'return_pct')::numeric,0)>0
+ and coalesce((periods->'validation'->>'stress_pct')::numeric,0)>0
+ and coalesce((periods->'validation'->>'sharpe')::numeric,0)>1
+ and coalesce((periods->'validation'->>'profit_factor')::numeric,0)>1.5
+ and coalesce((periods->'validation'->>'drawdown_pct')::numeric,-100)>=-5
+ and coalesce((periods->'validation'->>'active_days')::int,0)>=100
+ then 'candidate_for_forward_research' else 'rejected' end verdict from grouped
+ )
+ select jsonb_build_object('version','quant-v1','records',coverage,'assets',n_assets,'last_day',max_day,
+ 'status','research_only','strategies',jsonb_agg(jsonb_build_object('name',name,'periods',periods,'verdict',verdict) order by name),
+ 'note','Equal-weight exposure on selected assets each day; prior-close signals, next open-to-close, costs 0.1% fee plus 0.05% slip per side; doubled stress; no portfolio execution constraints, raw unadjusted prices, Sharpe zero risk-free approximation. 2026 diagnostic previously accessed, prospective period starts 2026-12-11. No automatic promotion.')
+ into result from verdicts;
+ insert into public.prisma_agencia_estrategista values(run_day,p_now,result) on conflict on constraint prisma_agencia_estrategista_pkey do update set evaluated_at=excluded.evaluated_at,report=excluded.report;
+end;
+$quant$;
+revoke all on function agencia_private.quantitative_strategist(timestamptz) from public,anon,authenticated;
+
+select cron.schedule('prisma-dev-quant-strategist','0 22 * * 6','select agencia_private.quantitative_strategist()');
+select agencia_private.quantitative_strategist();
