@@ -548,3 +548,117 @@ alter table public.prisma_agencia_pesquisa enable row level security;
 revoke all on public.prisma_agencia_pesquisa from public,anon,authenticated;
 grant select on public.prisma_agencia_pesquisa to authenticated;
 create policy "read simulated research" on public.prisma_agencia_pesquisa for select to authenticated using(true);
+
+-- Research universe expansion, separate from the operator feed.
+create table public.prisma_agencia_universo (
+ code text primary key, name text not null, sector text not null, research_enabled boolean not null, paper_trading_enabled boolean not null,
+ source text not null
+);
+insert into public.prisma_agencia_universo values
+('PETR4','Petrobras','Petróleo e gás',true,true,'brapi'),
+('VALE3','Vale','Mineração',true,true,'brapi'),
+('ITUB4','Itaú Unibanco','Financeiro',true,false,'brapi'),
+('MGLU3','Magazine Luiza','Varejo',true,false,'brapi'),
+('BBAS3','Banco do Brasil','Financeiro',false,false,'Aguardando acesso'),
+('BBDC4','Bradesco','Financeiro',false,false,'Aguardando acesso'),
+('WEGE3','WEG','Indústria',false,false,'Aguardando acesso'),
+('B3SA3','B3','Infraestrutura financeira',false,false,'Aguardando acesso'),
+('BOVA11','ETF Ibovespa','Diversificado',false,false,'Aguardando acesso');
+create table agencia_private.research_feed (
+ code text primary key references public.prisma_agencia_universo(code), request_id bigint, requested_at timestamptz,
+ last_http integer,last_result text,last_checked timestamptz,
+ accepted int not null default 0,duplicates int not null default 0,rejected int not null default 0
+);
+insert into agencia_private.research_feed(code) values('ITUB4'),('MGLU3');
+create table public.prisma_agencia_qualidade (
+ day date not null, code text not null references public.prisma_agencia_universo(code),
+ evaluated_at timestamptz not null,samples int not null,latest_quote timestamptz,
+ missing_volume int not null,largest_gap_minutes numeric,latest_lag_minutes numeric,
+ status text not null,last_http integer,last_result text,
+ accepted int,duplicates int,rejected int,primary key(day,code)
+);
+alter table public.prisma_agencia_universo enable row level security;
+alter table public.prisma_agencia_qualidade enable row level security;
+revoke all on public.prisma_agencia_universo,public.prisma_agencia_qualidade,agencia_private.research_feed from public,anon,authenticated;
+grant select on public.prisma_agencia_universo,public.prisma_agencia_qualidade to authenticated;
+create policy "read simulated universe" on public.prisma_agencia_universo for select to authenticated using(true);
+create policy "read simulated quality" on public.prisma_agencia_qualidade for select to authenticated using(true);
+alter table agencia_private.ml_samples drop constraint if exists ml_samples_code_check;
+alter table agencia_private.ml_samples add constraint ml_samples_code_check check(code in ('PETR4','VALE3','ITUB4','MGLU3'));
+
+create function agencia_private.ingest_research_quote(p_code text,p_payload jsonb,p_now timestamptz)
+returns text language plpgsql set search_path='' as $research$
+declare item jsonb; qt timestamptz; price_cents bigint; opening_cents bigint; vol bigint;
+begin
+ if p_code not in ('ITUB4','MGLU3') or jsonb_typeof(p_payload->'results') is distinct from 'array' then return 'invalid'; end if;
+ select value into item from jsonb_array_elements(p_payload->'results') where value->>'symbol'=p_code limit 1;
+ if item is null or item->>'currency' is distinct from 'BRL' then return 'invalid'; end if;
+ begin
+ qt:=(item->>'regularMarketTime')::timestamptz;
+ price_cents:=round((item->>'regularMarketPrice')::numeric*100)::bigint;
+ opening_cents:=round((item->>'regularMarketOpen')::numeric*100)::bigint;
+ vol:=case when (item->>'regularMarketVolume') ~ '^[0-9]{1,18}$' then (item->>'regularMarketVolume')::bigint else null end;
+ exception when data_exception then return 'invalid'; end;
+ if qt is null or price_cents is null or price_cents not between 1 and 100000000 or opening_cents is null or opening_cents<=0 or qt>p_now or qt<p_now-interval '25 minutes'
+ or (qt at time zone 'America/Sao_Paulo')::date<>(p_now at time zone 'America/Sao_Paulo')::date
+ or (qt at time zone 'America/Sao_Paulo')::time not between time '10:00' and time '17:54:59'
+ then return 'invalid'; end if;
+ if exists(select 1 from agencia_private.quotes where code=p_code and ts>=qt) then return 'duplicate'; end if;
+ insert into agencia_private.quotes(code,ts,price,opening,volume) values(p_code,qt,price_cents,opening_cents,vol) on conflict do nothing;
+ if found then return 'accepted'; else return 'duplicate'; end if;
+end;
+$research$;
+
+create function agencia_private.research_quality(p_now timestamptz)
+returns void language plpgsql set search_path='' as $research$
+declare d date:=(p_now at time zone 'America/Sao_Paulo')::date; u record; n int; missing int; last_at timestamptz; gap numeric; lag_m numeric; state text; f agencia_private.research_feed%rowtype; market_active boolean;
+begin
+ market_active:=(p_now at time zone 'America/Sao_Paulo')::time between time '10:00' and time '17:55';
+ for u in select * from public.prisma_agencia_universo where research_enabled loop
+  select count(*),count(*) filter(where volume is null),max(ts),round(max(extract(epoch from ts-prior))/60,2)
+  into n,missing,last_at,gap from (select ts,volume,lag(ts) over(order by ts) prior from agencia_private.quotes where code=u.code and (ts at time zone 'America/Sao_Paulo')::date=d and ts<=p_now) q;
+  lag_m:=case when last_at is not null then round(extract(epoch from p_now-last_at)/60,2) end;
+  select * into f from agencia_private.research_feed where code=u.code;
+  state:=case when n=0 then 'awaiting_data' when market_active and lag_m>25 then 'stale' when market_active and (f.last_result='timeout' or (f.last_http is not null and f.last_http<>200)) then 'feed_error' when missing>0 or gap>15 then 'partial' when not market_active then 'closed' else 'observed' end;
+  insert into public.prisma_agencia_qualidade values(d,u.code,p_now,n,last_at,missing,gap,lag_m,state,f.last_http,f.last_result,f.accepted,f.duplicates,f.rejected)
+  on conflict(day,code) do update set evaluated_at=excluded.evaluated_at,samples=excluded.samples,latest_quote=excluded.latest_quote,missing_volume=excluded.missing_volume,largest_gap_minutes=excluded.largest_gap_minutes,latest_lag_minutes=excluded.latest_lag_minutes,status=excluded.status,last_http=excluded.last_http,last_result=excluded.last_result,accepted=excluded.accepted,duplicates=excluded.duplicates,rejected=excluded.rejected;
+ end loop;
+end;
+$research$;
+
+create function agencia_private.research_feed_tick()
+returns void language plpgsql set search_path='' as $research$
+declare now_at timestamptz:=statement_timestamp(); local_clock timestamp:=now_at at time zone 'America/Sao_Paulo'; f agencia_private.research_feed%rowtype; response record; outcome text; market_open boolean;
+begin
+ if extract(isodow from local_clock)>5 then return; end if;
+ market_open:=local_clock::time between time '10:00' and time '17:54:59';
+ for f in select * from agencia_private.research_feed for update loop
+  if f.request_id is not null then
+   select status_code,content into response from net._http_response where id=f.request_id;
+   if found then
+    outcome:='http_error';
+    if response.status_code=200 and market_open then
+     begin outcome:=agencia_private.ingest_research_quote(f.code,response.content::jsonb,now_at); exception when data_exception then outcome:='invalid'; end;
+    end if;
+    f.last_http:=response.status_code; f.last_result:=outcome; f.last_checked:=now_at;
+    f.accepted:=f.accepted+case when outcome='accepted' then 1 else 0 end;
+    f.duplicates:=f.duplicates+case when outcome='duplicate' then 1 else 0 end;
+    f.rejected:=f.rejected+case when outcome in ('invalid','http_error') then 1 else 0 end;
+    f.request_id:=null;
+   elsif f.requested_at<now_at-interval '3 minutes' then
+    f.request_id:=null; f.last_result:='timeout'; f.last_http:=null; f.last_checked:=now_at; f.rejected:=f.rejected+1;
+   end if;
+  end if;
+  if market_open and f.request_id is null then
+   f.request_id:=net.http_get(url:='https://brapi.dev/api/quote/'||f.code,headers:=jsonb_build_object('Accept','application/json'),timeout_milliseconds:=12000);
+   f.requested_at:=now_at;
+  end if;
+  update agencia_private.research_feed set request_id=f.request_id,requested_at=f.requested_at,last_http=f.last_http,last_result=f.last_result,last_checked=f.last_checked,accepted=f.accepted,duplicates=f.duplicates,rejected=f.rejected where code=f.code;
+ end loop;
+ perform agencia_private.research_quality(now_at);
+end;
+$research$;
+revoke all on function agencia_private.ingest_research_quote(text,jsonb,timestamptz),agencia_private.research_quality(timestamptz),agencia_private.research_feed_tick() from public,anon,authenticated;
+
+select cron.schedule('prisma-dev-research-feed','* 13-22 * * 1-5','select agencia_private.research_feed_tick()');
+select agencia_private.research_feed_tick();
