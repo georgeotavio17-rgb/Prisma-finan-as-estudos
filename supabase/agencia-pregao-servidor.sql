@@ -362,3 +362,72 @@ $$;
 
 revoke all on all functions in schema agencia_private from public, anon, authenticated;
 select cron.schedule('prisma-dev-agencia-pregao', '* 13-21 * * 1-5', 'select agencia_private.tick()');
+
+-- Independent, read-only-to-operators supervisor for paper trading.
+create table if not exists public.prisma_agencia_supervisor (
+ day date not null, strategy text not null,
+ evaluated_at timestamptz not null, session_finished boolean not null,
+ daily_marked_pnl bigint not null, daily_drawdown bigint not null,
+ daily_trades integer not null, daily_wins integer not null,
+ open_position boolean not null, pending boolean not null,
+ historical_sessions integer not null, historical_pnl bigint not null,
+ historical_trades integer not null, historical_wins integer not null,
+ v3_trades integer not null, v3_gain bigint not null, v3_loss bigint not null,
+ profit_factor numeric, alerts text[] not null, recommendation text not null,
+ primary key(day,strategy),
+ foreign key(day,strategy) references public.prisma_agencia_agentes(day,strategy)
+);
+alter table public.prisma_agencia_supervisor enable row level security;
+revoke all on public.prisma_agencia_supervisor from public,anon,authenticated;
+grant select on public.prisma_agencia_supervisor to authenticated;
+create policy "read simulated supervisor" on public.prisma_agencia_supervisor for select to authenticated using(true);
+
+create or replace function agencia_private.supervise(p_day date,p_now timestamptz)
+returns void language plpgsql set search_path='' as $sup$
+declare s public.prisma_agencia_pregoes%rowtype; a public.prisma_agencia_agentes%rowtype;
+ n int; pnl bigint; trades int; wins int; vn int; gain bigint; loss bigint;
+ pf numeric; flags text[]; recommendation text; 
+begin
+ select * into s from public.prisma_agencia_pregoes where day=p_day;
+ if not found then return; end if;
+ for a in select * from public.prisma_agencia_agentes where day=p_day loop
+  select count(*)::int,coalesce(sum(x.cash-1000000),0)::bigint,coalesce(sum(x.closed),0)::int,coalesce(sum(x.wins),0)::int
+   into n,pnl,trades,wins
+   from public.prisma_agencia_agentes x join public.prisma_agencia_pregoes h on h.day=x.day
+   where x.strategy=a.strategy and x.position_code is null and x.pending_side is null and h.finished_at is not null
+   and h.finished_at<=p_now and x.day in (select day from public.prisma_agencia_pregoes where day<=p_day and finished_at is not null and finished_at<=p_now order by day desc limit 30);
+  select count(*)::int,coalesce(sum(greatest(t.net_proceeds-t.entry_cost,0)),0)::bigint,coalesce(sum(greatest(t.entry_cost-t.net_proceeds,0)),0)::bigint
+   into vn,gain,loss
+   from agencia_private.learning_trades t join public.prisma_agencia_pregoes h on h.day=t.day
+   where t.strategy=a.strategy and h.finished_at is not null and h.finished_at<=p_now and t.exit_at<=p_now
+   and t.day in (select day from public.prisma_agencia_pregoes where day<=p_day and finished_at is not null and finished_at<=p_now order by day desc limit 30);
+  pf:=case when loss>0 then round(gain::numeric/loss,3) else null end;
+  flags:=array[]::text[];
+  if (s.finished_at is null and p_day=(p_now at time zone 'America/Sao_Paulo')::date and (p_now at time zone 'America/Sao_Paulo')::time between time '10:00' and time '17:55' and p_now-s.last_quote_at>interval '25 minutes') then flags:=array_append(flags,'Cotação desatualizada: mais de 25 min.'); end if;
+  if s.finished_at is not null and (a.position_code is not null or a.pending_side is not null) then flags:=array_append(flags,'Fechamento incompleto: posição ou ordem pendente; resultado não realizado.'); end if;
+  if a.drawdown>=50000 then flags:=array_append(flags,'Drawdown diário alcançou 5% do capital inicial.'); end if;
+  if a.closed>=2 and a.wins=0 then flags:=array_append(flags,'Duas ou mais operações encerradas sem lucro nesta sessão.'); end if;
+  if pnl<0 then flags:=array_append(flags,'Resultado líquido histórico negativo nas sessões encerradas e sem posições pendentes.'); end if;
+  if vn<20 then flags:=array_append(flags,'Amostra V3 insuficiente: fator de lucro ainda não conclusivo.'); end if;
+  recommendation:=case when (s.finished_at is not null and (a.position_code is not null or a.pending_side is not null)) or a.drawdown>=50000 then 'Revisão de risco prioritária'
+    when vn>=20 and (gain<=loss or (pf is not null and pf<1.5)) then 'Revisar estratégia e manter somente em simulação'
+    when vn<20 then 'Coletar mais dados; manter simulação'
+    else 'Continuar validação em simulação' end;
+  insert into public.prisma_agencia_supervisor values(p_day,a.strategy,p_now,s.finished_at is not null,a.equity-1000000,a.drawdown,a.closed,a.wins,a.position_code is not null,a.pending_side is not null,n,pnl,trades,wins,vn,gain,loss,pf,flags,recommendation)
+  on conflict(day,strategy) do update set evaluated_at=excluded.evaluated_at,session_finished=excluded.session_finished,daily_marked_pnl=excluded.daily_marked_pnl,daily_drawdown=excluded.daily_drawdown,daily_trades=excluded.daily_trades,daily_wins=excluded.daily_wins,open_position=excluded.open_position,pending=excluded.pending,historical_sessions=excluded.historical_sessions,historical_pnl=excluded.historical_pnl,historical_trades=excluded.historical_trades,historical_wins=excluded.historical_wins,v3_trades=excluded.v3_trades,v3_gain=excluded.v3_gain,v3_loss=excluded.v3_loss,profit_factor=excluded.profit_factor,alerts=excluded.alerts,recommendation=excluded.recommendation;
+ end loop;
+end;
+$sup$;
+revoke all on function agencia_private.supervise(date,timestamptz) from public,anon,authenticated;
+create or replace function agencia_private.supervisor_tick()
+returns void language plpgsql set search_path='' as $sup$
+declare d date; now_at timestamptz:=statement_timestamp();
+begin
+ select max(day) into d from public.prisma_agencia_pregoes where day<=(now_at at time zone 'America/Sao_Paulo')::date;
+ if d is not null then perform agencia_private.supervise(d,now_at); end if;
+end;
+$sup$;
+revoke all on function agencia_private.supervisor_tick() from public,anon,authenticated;
+
+select cron.schedule('prisma-dev-supervisor','*/5 13-22 * * 1-5','select agencia_private.supervisor_tick()');
+do $backfill$ declare d date; begin for d in select day from public.prisma_agencia_pregoes loop perform agencia_private.supervise(d,statement_timestamp()); end loop; end $backfill$;
