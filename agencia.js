@@ -446,6 +446,8 @@ agency.innerHTML = `
   <div class="card"><h2>Laboratório de Aprendizado de Máquina</h2><p>Previsões experimentais de retorno positivo após custos, horizonte de 15 minutos. Não enviam ordens.</p><ul id="agency-server-ml" aria-live="polite"><li>Aguardando coleta.</li></ul><small>Treinamento regularizado e validação em dias posteriores, com referência de probabilidade constante. Resultados experimentais não representam rentabilidade.</small></div>
   <div class="card"><h2>Agente Pesquisador de IA</h2><p>Laboratório de estratégias: regressão logística, Random Forest e XGBoost. Avaliação independente, sem envio de ordens.</p><ul id="agency-server-research" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Seleção pela validação cronológica, com teste separado. P&amp;L hipotético em sinais de horizonte fixo, não um backtest de carteira.</small></div>
   <div class="card"><h2>Universo de mercado e qualidade dos dados</h2><p>Ativos em pesquisa separados dos ativos autorizados para operações simuladas.</p><ul id="agency-server-universe" aria-live="polite"><li>Aguardando dados.</li></ul><small>Controles: moeda, preço, abertura, horário, duplicatas, volume ausente e intervalos de cobertura. Cotações de teste não equivalem a dados de bolsa em tempo real certificados.</small></div>
+  <div class="card"><h2>Motor de indicadores técnicos</h2><p>Observações de intervalos concluídos de 5 minutos · indicadores indisponíveis durante aquecimento ou lacunas.</p><ul id="agency-server-indicators" aria-live="polite"><li>Aguardando dados.</li></ul><small>ATR observado e VWAP aproximado a partir de cotações amostradas; não são indicadores certificados de negócios da B3.</small></div>
+  <div class="card"><h2>Histórico diário e backtesting</h2><p>Importação de arquivos COTAHIST autorizados (ZIP/TXT). Histórico diário separado da simulação intradiária.</p><ul id="agency-server-history"><li>Aguardando importação.</li></ul><small>Preços brutos sujeitos a eventos societários. Backtests históricos não são resultados operacionais.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
 <div id="agency-live" hidden>
@@ -1292,6 +1294,8 @@ async function refreshServerDesk() {
       showServerRows('server-ml', ['Aguardando coleta.']);
       showServerRows('server-research', ['Aguardando relatório.']);
       showServerRows('server-universe', ['Aguardando primeiro relatório de mercado.']);
+      showServerRows('server-indicators', ['Aguardando dados.']);
+      showServerRows('server-history', ['Aguardando importação.']);
       return;
     }
     selector.disabled = false;
@@ -1300,7 +1304,7 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal, supervisor, ml, research, universe, quality] = await Promise.all([
+    const [agents, journal, supervisor, ml, research, universe, quality, indicators, history] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
@@ -1310,6 +1314,8 @@ async function refreshServerDesk() {
       client.from('prisma_agencia_pesquisa').select('day,evaluated_at,report').lte('day',selected.day).order('day',{ascending:false}).limit(1).maybeSingle(),
       client.from('prisma_agencia_universo').select('*').order('code'),
       client.from('prisma_agencia_qualidade').select('*').eq('day',selected.day),
+      client.from('prisma_agencia_indicadores').select('*').eq('day',selected.day).order('bar_end',{ascending:false}).limit(200),
+      client.from('prisma_agencia_historico_status').select('*').order('code'),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1370,6 +1376,17 @@ async function refreshServerDesk() {
           (q.latest_quote ? ' · Última cotação ' + quoteClock.format(Date.parse(q.latest_quote)) : '') +
           (q.largest_gap_minutes != null ? ' · Maior intervalo ' + Number(q.largest_gap_minutes).toFixed(1) + ' min' : '') : '');
     }));
+    const latestIndicators = new Map();
+    for(const r of (indicators.data || [])) if(!latestIndicators.has(r.code)) latestIndicators.set(r.code,r);
+    const fmt=(v, digits=2)=>v==null?'—':Number(v).toLocaleString('pt-BR',{maximumFractionDigits:digits});
+    showServerRows('server-indicators', indicators.error ? ['Indicadores indisponíveis.'] : !latestIndicators.size ? ['Aguardando intervalos válidos de 5 minutos.'] : [...latestIndicators.values()].map(r=>
+      r.code+' · '+quoteClock.format(Date.parse(r.bar_end))+' · RSI '+fmt(r.rsi14)+' · SMA20 '+fmt(r.sma20)+' · MACD '+fmt(r.macd,4)+' / sinal '+fmt(r.macd_signal,4)+' · Bollinger '+fmt(r.bollinger_lower)+'–'+fmt(r.bollinger_upper)+' · ATR observado '+fmt(r.atr14_observed,4)+' · VWAP aproximado '+fmt(r.vwap_proxy,4)+' · '+(r.quality==='warming_up'?'Aquecimento':r.quality==='partial_volume'?'Volume parcial':'Observado')));
+    showServerRows('server-history', history.error ? ['Cobertura histórica indisponível.'] : !(history.data || []).length ? ['Aguardando importação.'] : history.data.map(r=>r.code+' · '+r.records+' registros'+(r.first_day?' · '+r.first_day+' a '+r.last_day:' · aguardando arquivo autorizado')));
+    if(lab?.technical_experiment){
+      const e=lab.technical_experiment;
+      const extra=e.augmented?.status==='evaluated' ? e.augmented.models.map(m=>m.name+' com indicadores · Brier de teste '+fmt(m.test.brier,4)+' · P&L hipotético '+money(m.test.net_pnl_cents)) : ['Experimento com indicadores: aguardando amostras pareadas.'];
+      for(const value of ['Amostras pareadas: '+e.samples,...extra]) {const li=document.createElement('li');li.textContent=value;ui('server-research').append(li);}
+    }
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
