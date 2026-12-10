@@ -445,6 +445,7 @@ agency.innerHTML = `
   <div class="card"><h2>Agente Supervisor</h2><p>Auditoria independente · capital fictício · atualização a cada 5 minutos durante o horário programado.</p><ul id="agency-server-supervisor" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Histórico de até 30 pregões encerrados sem posições ou ordens pendentes. Fator de lucro calculado apenas sobre operações V3 encerradas em pregões finalizados; resultados não garantem ganhos futuros.</small></div>
   <div class="card"><h2>Laboratório de Aprendizado de Máquina</h2><p>Previsões experimentais de retorno positivo após custos, horizonte de 15 minutos. Não enviam ordens.</p><ul id="agency-server-ml" aria-live="polite"><li>Aguardando coleta.</li></ul><small>Treinamento regularizado e validação em dias posteriores, com referência de probabilidade constante. Resultados experimentais não representam rentabilidade.</small></div>
   <div class="card"><h2>Agente Pesquisador de IA</h2><p>Laboratório de estratégias: regressão logística, Random Forest e XGBoost. Avaliação independente, sem envio de ordens.</p><ul id="agency-server-research" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Seleção pela validação cronológica, com teste separado. P&amp;L hipotético em sinais de horizonte fixo, não um backtest de carteira.</small></div>
+  <div class="card"><h2>Universo de mercado e qualidade dos dados</h2><p>Ativos em pesquisa separados dos ativos autorizados para operações simuladas.</p><ul id="agency-server-universe" aria-live="polite"><li>Aguardando dados.</li></ul><small>Controles: moeda, preço, abertura, horário, duplicatas, volume ausente e intervalos de cobertura. Cotações de teste não equivalem a dados de bolsa em tempo real certificados.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
 <div id="agency-live" hidden>
@@ -1290,6 +1291,7 @@ async function refreshServerDesk() {
       showServerRows('server-supervisor', ['Aguardando o primeiro relatório.']);
       showServerRows('server-ml', ['Aguardando coleta.']);
       showServerRows('server-research', ['Aguardando relatório.']);
+      showServerRows('server-universe', ['Aguardando primeiro relatório de mercado.']);
       return;
     }
     selector.disabled = false;
@@ -1298,7 +1300,7 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal, supervisor, ml, research] = await Promise.all([
+    const [agents, journal, supervisor, ml, research, universe, quality] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
@@ -1306,6 +1308,8 @@ async function refreshServerDesk() {
       client.from('prisma_agencia_supervisor').select('strategy,evaluated_at,daily_marked_pnl,daily_drawdown,historical_sessions,historical_pnl,historical_trades,historical_wins,v3_trades,v3_gain,v3_loss,profit_factor,alerts,recommendation,open_position').eq('day',selected.day).order('strategy',{ascending:false}),
       client.from('prisma_agencia_ml').select('*').eq('day',selected.day).maybeSingle(),
       client.from('prisma_agencia_pesquisa').select('day,evaluated_at,report').lte('day',selected.day).order('day',{ascending:false}).limit(1).maybeSingle(),
+      client.from('prisma_agencia_universo').select('*').order('code'),
+      client.from('prisma_agencia_qualidade').select('*').eq('day',selected.day),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1356,6 +1360,16 @@ async function refreshServerDesk() {
       ...(lab.status === 'evaluated' ? ['Treino: ' + lab.train_n + ' · Validação: ' + lab.validation_n + ' · Teste: ' + lab.test_n,
         ...lab.models.map(m => m.name + ' · Brier de teste: ' + Number(m.test.brier).toFixed(4) + ' · AUC: ' + Number(m.test.auc).toFixed(3) + ' · Acerto: ' + (100*m.test.accuracy).toFixed(1) + '% · P&L hipotético: ' + money(m.test.net_pnl_cents))] : [])
     ]);
+    const qualityMap = new Map((quality.data || []).map(q=>[q.code,q]));
+    const qualityLabels = {awaiting_data:'Aguardando dados',observed:'Cotações recebidas',partial:'Cobertura parcial',stale:'Cotação atrasada',feed_error:'Falha na fonte',closed:'Pregão fechado'};
+    showServerRows('server-universe', universe.error ? ['Catálogo indisponível.'] : (universe.data || []).map(asset=>{
+      const q=qualityMap.get(asset.code);
+      return asset.code + ' · ' + asset.name + ' · ' + asset.sector + ' · ' +
+        (asset.paper_trading_enabled ? 'Operação simulada' : asset.research_enabled ? 'Pesquisa' : 'Aguardando acesso') +
+        (q ? ' · ' + (qualityLabels[q.status] || q.status) + ' · ' + q.samples + ' amostras · ' + q.missing_volume + ' sem volume' +
+          (q.latest_quote ? ' · Última cotação ' + quoteClock.format(Date.parse(q.latest_quote)) : '') +
+          (q.largest_gap_minutes != null ? ' · Maior intervalo ' + Number(q.largest_gap_minutes).toFixed(1) + ' min' : '') : '');
+    }));
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
