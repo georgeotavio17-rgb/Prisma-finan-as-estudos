@@ -388,6 +388,23 @@ agency.innerHTML = `
 #agencia .agency-office p,#agencia .agency-office small{color:#bacde0}
 #agencia .agency-scene{position:relative;overflow:hidden;border-radius:16px;isolation:isolate;background:#0b1425;border:1px solid #40536a}
 #agencia .agency-room{display:block;width:100%;height:auto;aspect-ratio:940 / 540}
+#agencia .agency-hotspots{position:absolute;top:0;left:0;width:100%;aspect-ratio:940 / 540;pointer-events:none}
+#agencia .agency-hotspot{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;display:flex;align-items:center;gap:5px;max-width:145px;min-height:28px;padding:5px 9px;background:#101e31ed;color:#f2f6ff;border:1px solid #bca06b;border-radius:7px;font-size:11px;white-space:nowrap;box-shadow:0 2px 9px #0008}
+#agencia .agency-hotspot[aria-pressed="true"]{border-color:#e7c98c;background:#29435b;box-shadow:0 0 0 2px #d8b66c66}
+#agencia .agency-hotspot:focus-visible,#agencia .agency-agent-tile:focus-visible{outline:2px solid #8af4cc;outline-offset:3px}
+#agencia .agency-hotspot .office-number{color:#e7c98c;font-weight:800} #agencia .agency-hotspot::after{content:'';width:7px;height:7px;border-radius:50%;background:#8192a4;flex:none}#agencia .agency-hotspot[data-office-state='recorded']::after{background:#82d6ad}#agencia .agency-hotspot[data-office-state='position']::after{background:#efc97d}
+#agencia .agency-agent-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:12px 0}
+#agencia .agency-agent-tile{background:#182b43;color:#e8f2ff;border:1px solid #395069;border-radius:10px;padding:10px;text-align:left;min-height:72px;white-space:normal}
+#agencia .agency-agent-tile[aria-pressed="true"]{border-color:#dfbd78;background:#253d55}
+#agencia .agency-agent-tile strong,#agencia .agency-agent-tile small{display:block}
+#agencia .agency-agent-tile small{margin-top:5px;line-height:1.3}
+#agencia .agency-agent-detail{border:1px solid #567088;background:#13243a;border-radius:14px;padding:16px;margin:12px 0}
+#agencia .agency-agent-detail h2{margin:0 0 6px;color:#f8e6bb;font-size:1.3rem}
+#agencia .agency-agent-detail ul{margin:8px 0;padding-left:1.2rem;overflow-wrap:anywhere}
+#agencia .agency-agent-detail li{margin:7px 0;color:#e7effa}
+#agencia .agency-agent-detail .office-meta{color:#bacde0;font-size:.82rem}
+#agencia .agency-agent-detail button{background:#263e56;color:#f7f1e2;border:1px solid #668098}
+@media(max-width:580px){#agencia .agency-hotspot .office-short{display:none}#agencia .agency-hotspot{min-height:28px;min-width:28px;justify-content:center;padding:4px 7px}#agencia .agency-agent-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #agencia .agency-camera{position:absolute;right:12px;bottom:12px;display:flex;gap:6px}
 #agencia .agency-camera button{width:42px;min-height:42px;padding:0;background:#172b43;color:#ecf5ff;border:1px solid #45617a;font-size:19px}
 #agencia .agency-camera button:hover{background:#294b60}
@@ -416,12 +433,16 @@ agency.innerHTML = `
     <button id="agency-mode-replay" type="button" aria-pressed="false">Replay histórico</button>
   </div>
   <div class="agency-scene">
-    <canvas class="agency-room" id="agency-room" width="940" height="540" role="img" aria-label="Escritório 3D do Prisma com mesas de operações e de risco e monitores do mercado"></canvas>
+    <canvas class="agency-room" id="agency-room" width="940" height="540" role="img" aria-label="Escritório 3D do Prisma com cinco estações de trabalho"></canvas>
+    <div class="agency-hotspots" id="agency-office-hotspots" role="group" aria-label="Selecionar estação do agente"></div>
     <div class="agency-camera">
       <button id="agency-left" type="button" aria-label="Girar escritório à esquerda">↶</button>
       <button id="agency-right" type="button" aria-label="Girar escritório à direita">↷</button>
     </div>
   </div>
+  <p><small>Selecione uma estação ou um agente abaixo para consultar a atividade registrada no servidor.</small></p>
+  <div class="agency-agent-grid" id="agency-office-agents" role="group" aria-label="Agentes do escritório"></div>
+  <section class="agency-agent-detail" id="agency-office-detail" aria-label="Detalhes do agente" hidden><h2 id="agency-office-name"></h2><p id="agency-office-meta" class="office-meta" role="status"></p><ul id="agency-office-events"></ul><button id="agency-office-close" type="button">Fechar detalhes</button></section>
   <div class="agency-desks">
     <div class="agency-desk"><small>Agente trader</small><b id="agency-status">Pregão carregado</b><span id="agency-day"></span></div>
     <div class="agency-desk"><small>Gerente de risco</small><b id="agency-risk">Aguardando ordem</b><span>Uma posição por vez</span></div>
@@ -732,7 +753,7 @@ function drawOffice() {
   const radians = camera * Math.PI / 180;
   const sin = Math.sin(radians);
   const cos = Math.cos(radians);
-  const scale = 3.72;
+  const scale = 2.98;
   const project = ([x, y, z]) => [
     width * .51 + (x * cos - z * sin) * scale,
     height * .56 + ((x * sin + z * cos) * .46 - y * .89) * scale,
@@ -752,6 +773,7 @@ function drawOffice() {
     hair: ['#593e42', '#2d2431', '#3d2b38'],
     moss: ['#7bb891', '#2f6d54', '#4b8f69'],
     light: ['#fff2cc', '#dfb874', '#ffe0a2'],
+    violet: ['#b7a0df','#574678','#8169a8'], gold: ['#dfbf7b','#826331','#b39254'], cyan: ['#81cfe2','#356c88','#4a96b0'],
   };
   let surfaces = [];
 
@@ -869,15 +891,15 @@ function drawOffice() {
   ctx.save();
   ctx.shadowBlur = 34;
   ctx.shadowColor = '#0009';
-  polygon([[-79,-9,-48],[79,-9,-48],[79,-9,48],[-79,-9,48]], '#121d2a');
+  polygon([[-99,-9,-53],[99,-9,-53],[99,-9,61],[-99,-9,61]], '#121d2a');
   ctx.restore();
-  box(-76,-7,-45,152,7,90,'slab');
+  box(-96,-7,-50,192,7,108,'slab');
   flush();
-  for (let x = -72; x <= 64; x += 8) {
-    const offset = (x + 72) % 16 ? 6 : 0;
-    for (let z = -42 - offset; z < 42; z += 13) {
-      const from = Math.max(z,-42);
-      const to = Math.min(z + 12.5,42);
+  for (let x = -92; x <= 84; x += 8) {
+    const offset = (x + 92) % 16 ? 6 : 0;
+    for (let z = -47 - offset; z < 55; z += 13) {
+      const from = Math.max(z,-47);
+      const to = Math.min(z + 12.5,55);
       if (to <= from) continue;
       const tone = ((x + 72) * 3 + (z + 48) * 7) % 11;
       polygon([[x,0,from],[x+7.6,0,from],[x+7.6,0,to],[x,0,to]], tone < 4 ? '#a07454' : tone < 8 ? '#ad815c' : '#b98961');
@@ -885,12 +907,12 @@ function drawOffice() {
   }
 
   // The rear wall is painted before the furniture, leaving the front open to the camera.
-  for (let x = -72; x < 72; x += 12) {
-    box(x,0,-44,12,10,3,'wall');
-    box(x,10,-44,12,26,2,'glass', () => {
+  for (let x = -96; x < 96; x += 12) {
+    box(x,0,-49,12,10,3,'wall');
+    box(x,10,-49,12,26,2,'glass', () => {
       const building = (x + 72) % 48;
       const roof = 16 + building * .35;
-      const face = -41.98;
+      const face = -46.98;
       polygon([[x+.7,10,face],[x+.7,roof,face],[x+7,roof,face],[x+7,10,face]], '#294365');
       polygon([[x+7,10,face],[x+7,roof-6,face],[x+11.8,roof-6,face],[x+11.8,10,face]], '#3d5b7c');
       for (let y = 12.5; y < roof-1; y += 3.5) {
@@ -899,27 +921,73 @@ function drawOffice() {
       }
       line([[x+7.9,32,face],[x+11.5,29.5,face]], '#7da6c6', .8);
     });
-    box(x,9,-42,1.3,29,1.4,'frame');
-    box(x,36,-44,12,2,4,'frame');
+    box(x,9,-47,1.3,29,1.4,'frame');
+    box(x,36,-49,12,2,4,'frame');
   }
   flush();
 
   const liveAgent = mode === 'live' ? paper.agents.find(agent => agent.pending || agent.holding) : null;
   const symbol = mode === 'server' ? 'PETR4' : mode === 'live' ? (liveAgent?.pending?.code || liveAgent?.holding?.code || 'PETR4') :
     (pending?.code || holding?.code || ui('asset').value);
-  box(-24,0,-37,48,5,9,'oak');
-  screen(-21,12,-38,42,19,symbol,'PRISMA  /  B3',true);
-  box(-22,32,-38,44,1.5,4,'light');
-  box(-64,0,-26,24,7,9,'oak');
-  box(-58,7,-25,10,1,5,'linen');
-  plant(-68,26);
-  plant(58,-30);
-  plant(61,24);
-  station(-55,-13,'AGENTE','green',symbol);
-  station(11,-6,'RISCO','navy',symbol);
+  box(-28,35,-49,56,19,3,'wall');
+  box(-25,0,-46,50,4,7,'oak');
+  screen(-23,37,-47,46,14,symbol,'PRISMA / B3',true);
+  box(-24,52,-47,48,1.3,3,'light');
+  plant(-88,26); plant(82,-35); plant(82,35);
+  for(const agent of officeAgents) station(agent.x,agent.z,agent.short,agent.material,symbol);
   flush();
+  for(const agent of officeAgents){
+    const [px,py]=project([agent.x+22,32,agent.z+24]);
+    const corners=[[agent.x,0,agent.z],[agent.x+44,0,agent.z+34],[agent.x,34,agent.z],[agent.x+44,34,agent.z+34],[agent.x+44,0,agent.z],[agent.x,0,agent.z+34],[agent.x+44,34,agent.z],[agent.x,34,agent.z+34]].map(project);
+    officeHitAreas[agent.id]={x:px,y:py,minX:Math.min(...corners.map(p=>p[0])),maxX:Math.max(...corners.map(p=>p[0])),minY:Math.min(...corners.map(p=>p[1])),maxY:Math.max(...corners.map(p=>p[1]))};
+    const button=ui('office-hotspots').querySelector('[data-agent="'+agent.id+'"]');
+    if(button){button.style.left=(px/width*100)+'%';button.style.top=(py/height*100)+'%';}
+  }
 }
 
+const officeAgents=[
+  {id:'trend',name:'Trader de Tendência',short:'TENDÊNCIA',material:'green',x:-66,z:18,role:'Operações simuladas e sinais de tendência'},
+  {id:'filtered',name:'Trader Filtrado',short:'FILTRADO',material:'cyan',x:12,z:18,role:'Operações simuladas com critérios adicionais'},
+  {id:'supervisor',name:'Supervisor',short:'SUPERVISOR',material:'gold',x:-22,z:-32,role:'Avaliação independente de risco e desempenho'},
+  {id:'research',name:'Pesquisador de IA',short:'PESQUISADOR',material:'violet',x:-78,z:-32,role:'Treinamento e comparação dos modelos experimentais'},
+  {id:'quant',name:'Estrategista Quantitativo',short:'ESTRATEGISTA',material:'navy',x:34,z:-32,role:'Investigação de estratégias e testes históricos'}
+];
+let officeSelection=null;
+const officeHitAreas={};
+let officeReports={};
+let officeContext='Aguardando consulta ao servidor.';
+function renderOfficeDetails(){
+  for(const button of agency.querySelectorAll('[data-agent]')){
+    const a=officeAgents.find(x=>x.id===button.dataset.agent);
+    button.setAttribute('aria-pressed',String(button.dataset.agent===officeSelection));
+    const state=mode==='server'?officeReports[a.id]?.status:null;
+    button.dataset.officeState=['Ordem pendente','Posição aberta'].includes(state)?'position':['Avaliação registrada','Relatório registrado','Pesquisa registrada'].includes(state)?'recorded':'unknown';
+    button.title=a.name+' · '+(state||'Sem registro neste modo');
+    if(button.classList.contains('agency-agent-tile')){
+      const status=button.querySelector('small');
+      status.textContent=mode==='server'?(officeReports[a.id]?.status||'Aguardando dados'):'Dados do servidor em outro modo';
+    }
+  }
+  const a=officeAgents.find(x=>x.id===officeSelection);
+  ui('office-detail').hidden=!a;
+  if(!a)return;
+  const d=mode==='server'?officeReports[a.id]:null;
+  ui('office-name').textContent=a.name;
+  ui('office-meta').textContent=a.role+' · '+(mode==='server'?(d?.meta||officeContext):'Selecione Pregão no servidor para acompanhar registros reais.');
+  showServerRows('office-events',d?.rows?.length?d.rows:[mode==='server'?'Nenhuma atividade registrada disponível nesta consulta.':'Este modo é uma simulação local ou replay; as estações representam os agentes do servidor.']);
+}
+function selectOfficeAgent(id){officeSelection=id;renderOfficeDetails();}
+for(const [i,a] of officeAgents.entries()){
+  const hot=document.createElement('button');hot.type='button';hot.className='agency-hotspot';hot.dataset.agent=a.id;hot.setAttribute('aria-label','Abrir '+a.name);
+  const num=document.createElement('span');num.className='office-number';num.textContent=String(i+1);
+  const short=document.createElement('span');short.className='office-short';short.textContent=a.short;
+  hot.append(num,short);hot.addEventListener('click',()=>selectOfficeAgent(a.id));ui('office-hotspots').append(hot);
+  const tile=document.createElement('button');tile.type='button';tile.className='agency-agent-tile';tile.dataset.agent=a.id;
+  const name=document.createElement('strong');name.textContent=(i+1)+'. '+a.name;const status=document.createElement('small');status.textContent='Aguardando dados';
+  tile.append(name,status);tile.addEventListener('click',()=>selectOfficeAgent(a.id));ui('office-agents').append(tile);
+}
+ui('office-close').addEventListener('click',()=>{officeSelection=null;renderOfficeDetails();});
+ui('room').addEventListener('click',event=>{const canvas=ui('room'),r=canvas.getBoundingClientRect();if(!r.width||!r.height)return;const x=(event.clientX-r.left)*canvas.width/r.width,y=(event.clientY-r.top)*canvas.height/r.height;const choices=Object.entries(officeHitAreas).filter(([,b])=>x>=b.minX&&x<=b.maxX&&y>=b.minY&&y<=b.maxY).sort(([,a],[,b])=>Math.hypot(x-a.x,y-a.y)-Math.hypot(x-b.x,y-b.y));if(choices.length)selectOfficeAgent(choices[0][0]);});
 let camera = 38;
 function rotate(delta) {
   camera = Math.max(22, Math.min(64, camera + delta));
@@ -1221,6 +1289,7 @@ function switchAgencyMode(next) {
   pauseLive();
   clearInterval(serverRefreshId);
   mode = next;
+  renderOfficeDetails();
   ui('server').hidden = next !== 'server';
   ui('mode-server').setAttribute('aria-pressed', String(next === 'server'));
   ui('live').hidden = next !== 'live';
@@ -1300,6 +1369,7 @@ async function refreshServerDesk() {
       showServerRows('server-daily-indicators', ['Aguardando dados.']);
       showServerRows('server-backtest', ['Aguardando experimento.']);
       showServerRows('server-quant', ['Aguardando relatório.']);
+      officeReports={};officeContext='Nenhum pregão registrado.';renderOfficeDetails();
       return;
     }
     selector.disabled = false;
@@ -1416,11 +1486,40 @@ async function refreshServerDesk() {
         (s.periods?.forward?' · Prospective '+fmt(s.periods.forward.return_pct)+'%':' · Sem dados prospectivos')),
       'Rotina semanal · nenhuma estratégia pode operar automaticamente.'
     ]);
+    const clockFmt=new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Cuiaba',dateStyle:'short',timeStyle:'medium'});
+    const stamp=v=>v?clockFmt.format(new Date(v)):'não registrado';
+    const lastAge=Date.now()-last;
+    const sessionState=selected.finished_at?'Sessão encerrada':lastAge>25*60_000?'Cotação desatualizada':'Sessão acompanhada';
+    officeReports={};officeContext='Pregão '+selected.day+' · horários de Mato Grosso';
+    for(const a of agents.data){
+      const entries=journal.data.filter(e=>e.strategy===a.strategy).slice(0,8);
+      officeReports[a.strategy]={status:selected.finished_at?'Pregão encerrado':a.pending_side?'Ordem pendente':a.position_code?'Posição aberta':lastAge>25*60_000?'Cotação desatualizada':'Sem posição aberta',
+        meta:sessionState+' · '+selected.day+' · última cotação '+stamp(selected.last_quote_at),
+        rows:['Patrimônio fictício: '+money(a.equity),'Resultado estimado: '+money(a.equity-initialCash)+' · '+a.closed+' operações fechadas · '+a.wins+' vencedoras','Maior queda: '+money(a.drawdown),
+          'Posição: '+(a.position_code||'nenhuma')+' · Ordem: '+(a.pending_side?(a.pending_side+' '+a.pending_code):'nenhuma'),
+          ...entries.map(e=>stamp(e.quote_at)+' · '+e.message)]};
+    }
+    const sup=supervisor.data||[];
+    if(!supervisor.error&&sup.length)officeReports.supervisor={status:'Avaliação registrada',meta:'Pregão '+selected.day+' · última avaliação '+stamp(sup.map(r=>r.evaluated_at).sort().at(-1)),rows:sup.flatMap(r=>[label(r.strategy)+' · '+r.recommendation,'Resultado estimado '+money(r.daily_marked_pnl)+' · Histórico '+money(r.historical_pnl),...(r.alerts||[])])};
+    else officeReports.supervisor={status:'Sem relatório',meta:officeContext,rows:['Nenhuma avaliação disponível para este pregão.']};
+    if(!research.error&&lab)officeReports.research={status:lab.status==='evaluated'?'Pesquisa registrada':'Aguardando amostras',meta:'Último relatório '+stamp(research.data.evaluated_at)+' · rotina após o pregão, por volta das 19h',rows:[
+      'Amostras rotuladas: '+lab.samples+' · Pregões: '+lab.days,lab.status==='evaluated'?'Candidato de avaliação: '+lab.winner+' (sem promoção)':'Coletando dados; ainda sem treinamento conclusivo.',
+      ...(lab.models||[]).map(m=>m.name+' · Brier de teste '+fmt(m.test?.brier,4)+' · acerto '+fmt(m.test?.accuracy==null?null:m.test.accuracy*100,1)+'%'),
+      ...(model?['Laboratório intradiário: '+model.samples+' amostras · '+model.labeled+' rotuladas · '+(model.model_status==='collecting'?'coletando':model.model_status)]:[]),
+      ...(daily?.ml?['Experimento diário separado: '+daily.ml.samples+' amostras · '+daily.ml.test_n+' de teste histórico']:[])]};
+    else officeReports.research={status:'Sem relatório',meta:'Rotina após o pregão; não há confirmação de execução neste momento.',rows:['Aguardando relatório do Pesquisador.']};
+    if(!quant.error&&qr)officeReports.quant={status:'Relatório registrado',meta:'Última avaliação '+stamp(quant.data.evaluated_at)+' · rotina aos sábados, 18h',
+      rows:['Dados até '+qr.last_day+' · '+qr.records+' registros · '+qr.assets+' ativos','Hipóteses: '+strategyRows.filter(s=>s.verdict!=='benchmark').length+' · Candidatas: '+strategyRows.filter(s=>s.verdict==='candidate_for_forward_research').length,
+      ...ordered.filter(s=>s.verdict!=='benchmark').slice(0,6).map(s=>s.name+' · '+(s.verdict==='rejected'?'reprovada':'candidata à pesquisa')+' · validação '+fmt(s.periods?.validation?.return_pct)+'%'),
+      'Nenhuma estratégia é promovida automaticamente.']};
+    else officeReports.quant={status:'Sem relatório',meta:'Rotina semanal; não há confirmação de execução neste momento.',rows:['Aguardando avaliação quantitativa.']};
+    renderOfficeDetails();
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
   } catch {
     ui('server-status').textContent = 'Não foi possível consultar o histórico do servidor. Tente atualizar.';
+    officeReports={};officeContext='Consulta ao servidor indisponível.';renderOfficeDetails();
   } finally {
     serverRequest = false;
   }
