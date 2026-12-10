@@ -662,3 +662,116 @@ revoke all on function agencia_private.ingest_research_quote(text,jsonb,timestam
 
 select cron.schedule('prisma-dev-research-feed','* 13-22 * * 1-5','select agencia_private.research_feed_tick()');
 select agencia_private.research_feed_tick();
+
+-- Indicators from observed quotes, not exchange-certified OHLC/trades.
+create table public.prisma_agencia_indicadores (
+ day date not null, code text not null references public.prisma_agencia_universo(code),
+ bar_end timestamptz not null, computed_at timestamptz not null,
+ samples integer not null, close_cents bigint not null, sma20 numeric,
+ rsi14 numeric, macd numeric, macd_signal numeric, bollinger_upper numeric,bollinger_lower numeric,
+ atr14_observed numeric, vwap_proxy numeric, quality text not null,
+ primary key(code,bar_end)
+);
+alter table public.prisma_agencia_indicadores enable row level security;
+revoke all on public.prisma_agencia_indicadores from public,anon,authenticated;
+grant select on public.prisma_agencia_indicadores to authenticated;
+create policy "read experimental indicators" on public.prisma_agencia_indicadores for select to authenticated using(true);
+
+create function agencia_private.indicator_tick(p_now timestamptz default statement_timestamp())
+returns void language plpgsql set search_path='' as $ind$
+declare d date:=(p_now at time zone 'America/Sao_Paulo')::date; u record; b record; cutoff timestamptz;
+ n integer; contiguous integer; previous_end timestamptz; prev numeric; tr numeric; delta numeric; g numeric; l numeric;
+ gain_avg numeric; loss_avg numeric; atr numeric; ema12 numeric; ema26 numeric; macd_v numeric; sig numeric;
+ closes numeric[]; sma numeric; sd numeric; rs numeric; v_num numeric; v_den numeric; v_ok boolean; q text;
+begin
+ if extract(isodow from d)>5 then return; end if;
+ for u in select code from public.prisma_agencia_universo where research_enabled loop
+  select max(ts) into cutoff from agencia_private.quotes where code=u.code and (ts at time zone 'America/Sao_Paulo')::date=d and ts<=p_now;
+  if cutoff is null then continue; end if;
+  n:=0; contiguous:=0; previous_end:=null; prev:=null; gain_avg:=0; loss_avg:=0; atr:=0; ema12:=null; ema26:=null; sig:=null; closes:=array[]::numeric[]; v_num:=0; v_den:=0; v_ok:=true;
+  for b in with raw as (
+    select ts,price,volume,lag(volume) over(order by ts) pv,lag(ts) over(order by ts) pt
+    from agencia_private.quotes where code=u.code and (ts at time zone 'America/Sao_Paulo')::date=d and ts<=cutoff
+  ), bars as (
+    select date_bin('5 minutes',ts,'2000-01-01'::timestamptz)+interval '5 minutes' as bar_end,
+      count(*)::int as cnt,max(price)::numeric as hi,min(price)::numeric as lo,(array_agg(price order by ts desc))[1]::numeric as cp,
+      sum(case when volume is not null and pv is not null and volume>=pv and ts-pt<=interval '5 minutes' then (volume-pv)::numeric*price else 0 end) as vn,
+      sum(case when volume is not null and pv is not null and volume>=pv and ts-pt<=interval '5 minutes' then volume-pv else 0 end) as vd,
+      bool_and(volume is not null and (pt is null or (pv is not null and volume>=pv and ts-pt<=interval '5 minutes'))) as vok
+    from raw group by 1
+  ) select * from bars where bar_end<=cutoff order by bar_end loop
+    if b.cnt<3 or (previous_end is not null and b.bar_end-previous_end<>interval '5 minutes') then
+      contiguous:=0; prev:=null; gain_avg:=0; loss_avg:=0; atr:=0; ema12:=null; ema26:=null; sig:=null; closes:=array[]::numeric[]; v_ok:=false;
+    end if;
+    previous_end:=b.bar_end; n:=n+1; contiguous:=contiguous+1;
+    if b.cnt<3 then contiguous:=0; previous_end:=null; continue; end if;
+    closes:=array_append(closes,b.cp); if cardinality(closes)>20 then closes:=closes[2:21]; end if;
+    tr:=case when prev is null then b.hi-b.lo else greatest(b.hi-b.lo,abs(b.hi-prev),abs(b.lo-prev)) end;
+    if contiguous<=14 then atr:=atr+tr/14; else atr:=(atr*13+tr)/14; end if;
+    if prev is not null then delta:=b.cp-prev; g:=greatest(delta,0); l:=greatest(-delta,0);
+      if contiguous<=15 then gain_avg:=gain_avg+g/14;loss_avg:=loss_avg+l/14; else gain_avg:=(gain_avg*13+g)/14;loss_avg:=(loss_avg*13+l)/14;end if;
+    end if;
+    ema12:=case when ema12 is null then b.cp else ema12+(b.cp-ema12)*2/13 end;
+    ema26:=case when ema26 is null then b.cp else ema26+(b.cp-ema26)*2/27 end;
+    macd_v:=ema12-ema26;
+    if contiguous>=26 then sig:=case when sig is null then macd_v else sig+(macd_v-sig)*2/10 end; end if;
+    v_num:=v_num+b.vn;v_den:=v_den+b.vd;v_ok:=v_ok and b.vok;
+    sma:=null;sd:=null;rs:=null;
+    if cardinality(closes)=20 then select avg(x),stddev_pop(x) into sma,sd from unnest(closes) x;end if;
+    if contiguous>=15 then rs:=case when gain_avg=0 and loss_avg=0 then 50 when loss_avg=0 then 100 else 100-100/(1+gain_avg/loss_avg) end;end if;
+    q:=case when contiguous<34 then 'warming_up' when not v_ok then 'partial_volume' else 'observed' end;
+    insert into public.prisma_agencia_indicadores values(d,u.code,b.bar_end,p_now,b.cnt,b.cp::bigint,round(sma/100,4),round(rs,2),
+      case when contiguous>=26 then round(macd_v/100,4) end,case when contiguous>=34 then round(sig/100,4) end,
+      round((sma+2*sd)/100,4),round((sma-2*sd)/100,4),case when contiguous>=14 then round(atr/100,4) end,
+      case when v_ok and v_den>0 then round(v_num/v_den/100,4) end,q)
+    on conflict(code,bar_end) do nothing;
+    prev:=b.cp;
+  end loop;
+ end loop;
+end;
+$ind$;
+revoke all on function agencia_private.indicator_tick(timestamptz) from public,anon,authenticated;
+
+-- Separate daily data, only imported from user-supplied authorized files.
+create table agencia_private.daily_history (
+ day date not null, code text not null references public.prisma_agencia_universo(code),
+ open_cents bigint not null, high_cents bigint not null, low_cents bigint not null, close_cents bigint not null,
+ volume_qty bigint not null, turnover_cents bigint not null, trades integer not null,
+ source_file text not null, source_sha256 text not null, imported_at timestamptz not null default now(),
+ primary key(code,day),
+ check(open_cents>0 and close_cents>0 and low_cents>0 and high_cents>=greatest(open_cents,close_cents,low_cents) and low_cents<=least(open_cents,close_cents)),
+ check(volume_qty>=0 and turnover_cents>=0 and trades>=0)
+);
+create table public.prisma_agencia_historico_status (
+ code text primary key references public.prisma_agencia_universo(code), records integer not null default 0,
+ first_day date,last_day date,updated_at timestamptz not null default now()
+);
+insert into public.prisma_agencia_historico_status(code) select code from public.prisma_agencia_universo;
+alter table public.prisma_agencia_historico_status enable row level security;
+revoke all on agencia_private.daily_history,public.prisma_agencia_historico_status from public,anon,authenticated;
+grant select on public.prisma_agencia_historico_status to authenticated;
+create policy "read historical coverage" on public.prisma_agencia_historico_status for select to authenticated using(true);
+create function agencia_private.refresh_daily_history_status()
+returns void language sql set search_path='' as $history$
+ update public.prisma_agencia_historico_status s set records=(select count(*) from agencia_private.daily_history h where h.code=s.code),
+ first_day=(select min(day) from agencia_private.daily_history h where h.code=s.code),
+ last_day=(select max(day) from agencia_private.daily_history h where h.code=s.code),updated_at=now()
+$history$;
+revoke all on function agencia_private.refresh_daily_history_status() from public,anon,authenticated;
+-- Record actual collection time only for new ML observations, preserving old records.
+alter table agencia_private.ml_samples add column captured_at timestamptz;
+alter table agencia_private.ml_samples alter column captured_at set default statement_timestamp();
+create view agencia_private.ml_research_features as
+select m.day,m.code,m.signal_at,m.features,m.target,m.net_pnl,
+ case when i.rsi14 is not null and i.macd is not null and i.macd_signal is not null and i.sma20 is not null
+ and i.bollinger_upper is not null and i.bollinger_lower is not null and i.atr14_observed is not null
+ then array[(i.rsi14-50)/50, i.macd/(i.close_cents/100.0),i.macd_signal/(i.close_cents/100.0),
+ (i.close_cents/100.0-i.sma20)/i.sma20,(i.bollinger_upper-i.bollinger_lower)/i.sma20,
+ i.atr14_observed/(i.close_cents/100.0)]::double precision[] end as technical
+from agencia_private.ml_samples m
+join public.prisma_agencia_pregoes p on p.day=m.day and p.finished_at is not null
+left join lateral (select * from public.prisma_agencia_indicadores i where i.code=m.code and i.bar_end<=m.signal_at and i.bar_end>=m.signal_at-interval '10 minutes' and i.computed_at<=m.captured_at order by i.bar_end desc limit 1) i on true
+where m.status='labeled';
+revoke all on agencia_private.ml_research_features from public,anon,authenticated;
+select cron.schedule('prisma-dev-indicators','*/5 13-22 * * 1-5','select agencia_private.indicator_tick()');
+select agencia_private.indicator_tick();
