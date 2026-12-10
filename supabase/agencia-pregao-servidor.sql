@@ -431,3 +431,110 @@ revoke all on function agencia_private.supervisor_tick() from public,anon,authen
 
 select cron.schedule('prisma-dev-supervisor','*/5 13-22 * * 1-5','select agencia_private.supervisor_tick()');
 do $backfill$ declare d date; begin for d in select day from public.prisma_agencia_pregoes loop perform agencia_private.supervise(d,statement_timestamp()); end loop; end $backfill$;
+
+-- V4 ML laboratory: observational predictions only, isolated from trade execution.
+create table agencia_private.ml_samples (
+ day date not null, code text not null check(code in ('PETR4','VALE3')), signal_at timestamptz not null,
+ features double precision[] not null check(cardinality(features)=8),
+ probability double precision check(probability between 0 and 1), model_day date,
+ target smallint check(target in (0,1)), net_pnl bigint, resolved_at timestamptz,
+ status text not null default 'pending' check(status in ('pending','labeled','expired')),
+ primary key(code,signal_at)
+);
+create index on agencia_private.ml_samples(day,status);
+create table agencia_private.ml_models (
+ day date primary key, weights double precision[] not null check(cardinality(weights)=8),
+ trained_at timestamptz not null, split_day date not null, train_n int not null, validation_n int not null,
+ validation_brier double precision not null, baseline_brier double precision not null,
+ accuracy double precision not null, validated boolean not null
+);
+create table public.prisma_agencia_ml (
+ day date primary key, evaluated_at timestamptz not null, samples int not null, labeled int not null,
+ expired int not null, training_samples int not null, validation_samples int not null,
+ brier double precision, baseline_brier double precision, accuracy double precision,
+ model_status text not null, latest_predictions jsonb not null
+);
+alter table public.prisma_agencia_ml enable row level security;
+revoke all on public.prisma_agencia_ml,agencia_private.ml_samples,agencia_private.ml_models from public,anon,authenticated;
+grant select on public.prisma_agencia_ml to authenticated;
+create policy "read simulated ml report" on public.prisma_agencia_ml for select to authenticated using(true);
+
+create function agencia_private.ml_predict(w double precision[],x double precision[])
+returns double precision language sql immutable strict set search_path='' as $ml$
+ select 1.0/(1.0+exp(-greatest(-30.0,least(30.0,(select sum(w[i]*x[i]) from generate_series(1,8) i)))))
+$ml$;
+create function agencia_private.ml_train(p_day date,p_now timestamptz)
+returns void language plpgsql set search_path='' as $ml$
+declare cutoff date; nd int; n int; v int; positives int; vp int; base double precision; w double precision[]:=array_fill(0.0::double precision,array[8]);
+ grad double precision[]; j int; epoch int; rec record; err double precision; pred double precision; br double precision; bb double precision; acc double precision;
+begin
+ if exists(select 1 from agencia_private.ml_models where day=p_day) then return; end if;
+ select count(distinct day) into nd from agencia_private.ml_samples where day<p_day and day>=p_day-90 and status='labeled' and resolved_at<p_now;
+ if nd<8 then return; end if;
+ select day into cutoff from (select distinct day from agencia_private.ml_samples where day<p_day and day>=p_day-90 and status='labeled' and resolved_at<p_now order by day desc limit greatest(2,ceil(nd*.2)::int)) d order by day limit 1;
+ select count(*) filter(where day<cutoff),count(*) filter(where day>=cutoff),coalesce(sum(target) filter(where day<cutoff),0),coalesce(sum(target) filter(where day>=cutoff),0)
+ into n,v,positives,vp from agencia_private.ml_samples where day<p_day and day>=p_day-90 and status='labeled' and resolved_at<p_now;
+ if n<80 or v<30 or positives<10 or n-positives<10 or vp<5 or v-vp<5 then return; end if;
+ base:=positives::double precision/n;
+ for epoch in 1..100 loop
+  grad:=array_fill(0.0::double precision,array[8]);
+  for rec in select features,target from agencia_private.ml_samples where day<cutoff and day>=p_day-90 and status='labeled' and resolved_at<p_now loop
+   err:=agencia_private.ml_predict(w,rec.features)-rec.target;
+   for j in 1..8 loop grad[j]:=grad[j]+err*rec.features[j]; end loop;
+  end loop;
+  for j in 1..8 loop w[j]:=w[j]-.08*(grad[j]/n+case when j=1 then 0 else .02*w[j] end); end loop;
+ end loop;
+ select avg(power(prob-target,2)),avg(power(base-target,2)),avg(case when (prob>=.5)=(target=1) then 1.0 else 0.0 end) into br,bb,acc
+ from (select target,agencia_private.ml_predict(w,features) prob from agencia_private.ml_samples where day>=cutoff and day<p_day and status='labeled' and resolved_at<p_now) x;
+ insert into agencia_private.ml_models values(p_day,w,p_now,cutoff,n,v,br,bb,acc,br<bb) on conflict do nothing;
+end;
+$ml$;
+create function agencia_private.ml_tick(p_now timestamptz default statement_timestamp())
+returns void language plpgsql set search_path='' as $ml$
+declare now_at timestamptz:=p_now; d date:=(now_at at time zone 'America/Sao_Paulo')::date;
+ q record; sample record; entry_q record; exit_q record; marks bigint[]; vols bigint[]; f double precision[]; momentum double precision; trend double precision; amplitude double precision; opening_gap double precision;
+ model agencia_private.ml_models%rowtype; cost bigint; proceeds bigint; latest timestamptz; n int; labeled_n int; expired_n int; preds jsonb;
+begin
+ if extract(isodow from d)>5 then return; end if;
+ -- Labels use the next quote within 4 minutes, then first quote at/after 15 minutes of holding.
+ for sample in select * from agencia_private.ml_samples where status='pending' loop
+  select max(ts) into latest from agencia_private.quotes where code=sample.code and ts<=now_at and (ts at time zone 'America/Sao_Paulo')::date=sample.day;
+  select ts,price into entry_q from agencia_private.quotes where code=sample.code and ts<=now_at and ts>sample.signal_at and ts<=sample.signal_at+interval '4 minutes' order by ts limit 1;
+  if entry_q.ts is not null then
+   select ts,price into exit_q from agencia_private.quotes where code=sample.code and ts<=now_at and ts>=entry_q.ts+interval '15 minutes' and ts<=entry_q.ts+interval '19 minutes' and (ts at time zone 'America/Sao_Paulo')::date=sample.day order by ts limit 1;
+   if exit_q.ts is not null then
+    cost:=ceil(entry_q.price*1.0005)::bigint*100; cost:=cost+round(cost/1000.0);
+    proceeds:=greatest(1,floor(exit_q.price*.9995))::bigint*100; proceeds:=proceeds-round(proceeds/1000.0);
+    update agencia_private.ml_samples set target=case when proceeds>cost then 1 else 0 end,net_pnl=proceeds-cost,resolved_at=now_at,status='labeled' where code=sample.code and signal_at=sample.signal_at;
+    continue;
+   end if;
+  end if;
+  if sample.day<d or latest>sample.signal_at+interval '24 minutes' or exists(select 1 from public.prisma_agencia_pregoes where day=sample.day and finished_at is not null) then
+   update agencia_private.ml_samples set status='expired',resolved_at=now_at where code=sample.code and signal_at=sample.signal_at;
+  end if;
+ end loop;
+ if exists(select 1 from public.prisma_agencia_pregoes where day=d) then
+  perform agencia_private.ml_train(d,now_at);
+  select * into model from agencia_private.ml_models where day=d;
+  for q in select distinct on(code) code,ts,price,opening from agencia_private.quotes where (ts at time zone 'America/Sao_Paulo')::date=d and ts<=now_at and ts>=now_at-interval '25 minutes' order by code,ts desc loop
+   if (q.ts at time zone 'America/Sao_Paulo')::time not between time '10:20' and time '17:20' or exists(select 1 from agencia_private.ml_samples where code=q.code and signal_at>=q.ts-interval '24 minutes') then continue; end if;
+   select array_agg(price order by ts desc),array_agg(volume order by ts desc) into marks,vols from (select price,volume,ts from agencia_private.quotes where code=q.code and ts<=q.ts and ts>=q.ts-interval '20 minutes' order by ts desc limit 12) a;
+   if cardinality(marks) is distinct from 12 or q.opening is null or q.opening<=0 then continue; end if;
+   momentum:=(marks[1]::double precision/marks[3]-1)*100;
+   trend:=((select avg(x) from unnest(marks[1:4]) x)/(select avg(x) from unnest(marks[5:12]) x)-1)*100;
+   amplitude:=(select (max(x)-min(x))/avg(x)*100 from unnest(marks) x);
+   opening_gap:=(q.price::double precision/q.opening-1)*100;
+   f:=array[1.0::double precision,greatest(-3.0,least(3.0,momentum)),greatest(-3.0,least(3.0,trend)),greatest(0.0,least(3.0,amplitude)),greatest(-3.0,least(3.0,opening_gap)),case when vols[1]>vols[4] then 1.0 else 0.0 end,greatest(-3.0,least(3.0,momentum*trend)),case when q.code='PETR4' then 1.0 else 0.0 end];
+   insert into agencia_private.ml_samples(day,code,signal_at,features,probability,model_day) values(d,q.code,q.ts,f,case when model.day is not null then agencia_private.ml_predict(model.weights,f) end,model.day) on conflict do nothing;
+  end loop;
+  select count(*),count(*) filter(where status='labeled'),count(*) filter(where status='expired') into n,labeled_n,expired_n from agencia_private.ml_samples where day<=d;
+  select coalesce(jsonb_agg(jsonb_build_object('code',x.code,'signal_at',x.signal_at,'probability',x.probability,'status',x.status,'net_pnl',x.net_pnl)),'[]'::jsonb) into preds from (select distinct on(code) * from agencia_private.ml_samples where day=d order by code,signal_at desc) x;
+  insert into public.prisma_agencia_ml values(d,now_at,n,labeled_n,expired_n,coalesce(model.train_n,0),coalesce(model.validation_n,0),model.validation_brier,model.baseline_brier,model.accuracy,case when model.day is null then 'collecting' when model.validated then 'shadow_validated' else 'shadow_not_validated' end,preds)
+  on conflict(day) do update set evaluated_at=excluded.evaluated_at,samples=excluded.samples,labeled=excluded.labeled,expired=excluded.expired,training_samples=excluded.training_samples,validation_samples=excluded.validation_samples,brier=excluded.brier,baseline_brier=excluded.baseline_brier,accuracy=excluded.accuracy,model_status=excluded.model_status,latest_predictions=excluded.latest_predictions;
+ end if;
+end;
+$ml$;
+revoke all on function agencia_private.ml_predict(double precision[],double precision[]),agencia_private.ml_train(date,timestamptz),agencia_private.ml_tick(timestamptz) from public,anon,authenticated;
+
+select cron.schedule('prisma-dev-ml-lab','*/5 13-22 * * 1-5','select agencia_private.ml_tick()');
+select agencia_private.ml_tick();
