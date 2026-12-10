@@ -460,7 +460,7 @@ agency.innerHTML = `
     <button id="agency-office-replay-events" type="button" aria-pressed="false" disabled>▶ Reproduzir decisões</button>
     <button id="agency-office-follow" type="button" aria-pressed="false" disabled>◎ Seguir agente</button>
   </div>
-  <div class="agency-activity-banner" aria-live="polite"><strong id="agency-office-live-title">Escritório · animação ilustrativa</strong><span id="agency-office-live-event">A equipe inicia interações visuais automaticamente. Movimentos demonstrativos são identificados; eventos registrados aparecem separadamente.</span></div>
+  <div class="agency-activity-banner" aria-live="polite"><strong id="agency-office-live-title">Escritório · animação ilustrativa</strong><span id="agency-office-live-event">No modo servidor, os agentes se movimentam ao receber novos registros. Reuniões demonstrativas continuam disponíveis separadamente.</span></div>
   <p class="agency-scene-caption"><small>Arraste horizontalmente para girar, use +/− para aproximar e clique em um personagem. Reproduzir decisões encena os registros reais do pregão selecionado; reunião e gestos são demonstrativos.</small></p>
   <div class="agency-agent-grid" id="agency-office-agents" role="group" aria-label="Agentes do escritório"></div>
   <section class="agency-agent-detail" id="agency-office-detail" aria-label="Detalhes do agente" hidden><h2 id="agency-office-name"></h2><p id="agency-office-meta" class="office-meta" role="status"></p><ul id="agency-office-events"></ul><button id="agency-office-close" type="button">Fechar detalhes</button></section>
@@ -490,6 +490,7 @@ agency.innerHTML = `
   <div class="card"><h2>Universo de mercado e qualidade dos dados</h2><p>Ativos em pesquisa separados dos ativos autorizados para operações simuladas.</p><ul id="agency-server-universe" aria-live="polite"><li>Aguardando dados.</li></ul><small>Controles: moeda, preço, abertura, horário, duplicatas, volume ausente e intervalos de cobertura. Cotações de teste não equivalem a dados de bolsa em tempo real certificados.</small></div>
   <div class="card"><h2>Motor de indicadores técnicos</h2><p>Observações de intervalos concluídos de 5 minutos · indicadores indisponíveis durante aquecimento ou lacunas.</p><ul id="agency-server-indicators" aria-live="polite"><li>Aguardando dados.</li></ul><small>ATR observado e VWAP aproximado a partir de cotações amostradas; não são indicadores certificados de negócios da B3.</small></div>
   <div class="card"><h2>Histórico diário e backtesting</h2><p>Importação de arquivos COTAHIST autorizados (ZIP/TXT). Histórico diário separado da simulação intradiária.</p><ul id="agency-server-history"><li>Aguardando importação.</li></ul><h3>Indicadores diários — último registro</h3><ul id="agency-server-daily-indicators"></ul><h3>Experimentos históricos</h3><ul id="agency-server-backtest"></ul><small>Preços brutos sujeitos a eventos societários. Backtests históricos não são resultados operacionais.</small></div>
+  <div class="card"><h2>Coordenação autônoma · tarefas reais</h2><p>Fila persistente do servidor, atualizada a cada 5 minutos. O escritório representa encaminhamentos e decisões registrados, não inventa conversas.</p><ul id="agency-server-tasks" aria-live="polite"><li>Consultando tarefas...</li></ul></div>
   <div class="card"><h2>Agente Estrategista Quantitativo</h2><p>Laboratório de hipóteses fixas · avaliação histórica e prospectiva independente · sem envio de ordens.</p><ul id="agency-server-quant" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Retornos de carteira hipotética com exposição igualmente distribuída, custos estimados e teste de estresse. 2026 é diagnóstico; aprovação futura exige dados inéditos. Nenhuma promoção automática.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
@@ -1018,7 +1019,7 @@ async function initOfficeHQ(){try{const {createHQ}=await import('./hq3d.bundle.j
 const officeMotion=Object.fromEntries(officeAgents.map(a=>[a.id,{x:a.x+21.5,z:a.z+20.5,seated:true,targetSeated:true,path:[]}]));
 let officeAnimating=true,officeMeeting=false,officeFollow=false,officeZoom=1,officeVisualTime=0,officeLastFrame=0;
 let officeAuto=true,officeAutoConversation=null,officeAutoNext=4500,officeAutoCycle=0;const officeEventQueue=[];
-let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map(),officeBaselineReady=false;
+let officeReplay=[],officeReplayActive=false,officeReplayIndex=0,officeReplayNext=0,officeReplayDay='',officeLastEvents=new Map(),officeBaselineReady=false;let officeTaskBaseline=false,officeTaskDay="",officeTaskSeen=new Map();
 const officePulse={};
 const reducedMotion=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(reducedMotion)officeAnimating=false;
@@ -1039,21 +1040,21 @@ function officeRoute(id,returning,destination){
 function officeAutoReturn(){if(!officeAutoConversation)return;for(const id of officeAutoConversation.ids)officeRoute(id,true);officeAutoConversation.stage='returning';}
 function officeAutoStart(event){
  const pairs=[['research','quant'],['trend','supervisor'],['filtered','research'],['quant','supervisor'],['trend','filtered']];
- const ids=event?[event.id,event.id==='supervisor'?'research':'supervisor']:pairs[officeAutoCycle++%pairs.length];
+ const ids=event?(event.pair||[event.id,event.id==='supervisor'?'research':'supervisor']):pairs[officeAutoCycle++%pairs.length];
  officeAutoConversation={ids,event,stage:'walking',until:0};
  ids.forEach((id,i)=>officeRoute(id,false,{x:i===0?-10:10,z:9}));
  const names=ids.map(id=>officeAgents.find(a=>a.id===id).name).join(' e ');
- officeBanner(event?'Encenação de registro real · '+event.name:'Rotina visual automática · demonstrativa',event?event.stamp+' · '+event.message:' '+names+' se deslocam para uma breve interação ilustrativa.');
+ officeBanner(event?(event.pair?'Encaminhamento registrado · ':'Encenação de registro real · ')+event.name:'Rotina visual automática · demonstrativa',event?event.stamp+' · '+event.message:' '+names+' se deslocam para uma breve interação ilustrativa.');
 }
 function officeAutoTick(){
  const a=officeAutoConversation;
  if(a){
-  if(a.stage==='walking'&&a.ids.every(id=>!officeMotion[id].path.length)){a.stage='talking';a.until=officeVisualTime+5000;officeBanner(a.event?'Encenação de registro real · '+a.event.name:'Interação automática · demonstrativa',a.event?a.event.message+' · representação visual, não comunicação real.':'Os personagens conversam simbolicamente; nenhuma atividade operacional é inventada.');}
+  if(a.stage==='walking'&&a.ids.every(id=>!officeMotion[id].path.length)){a.stage='talking';a.until=officeVisualTime+5000;officeBanner(a.event?(a.event.pair?'Encaminhamento registrado · ':'Encenação de registro real · ')+a.event.name:'Interação automática · demonstrativa',a.event?a.event.message+(a.event.pair?' · tarefa registrada no servidor; representação visual.':' · representação visual, não comunicação real.'):'Os personagens conversam simbolicamente; nenhuma atividade operacional é inventada.');}
   if(a.stage==='talking'&&officeVisualTime>=a.until){officeAutoReturn();officeBanner('Retorno automático às mesas','Os personagens retornam ao trabalho visual; os processos do servidor continuam independentes.');}
   if(a.stage==='returning'&&a.ids.every(id=>officeMotion[id].seated)){officeAutoConversation=null;officeAutoNext=officeVisualTime+9000;officeBanner('Escritório · rotina autônoma','Aguardando novos registros ou próxima interação visual.');}
   return;
  }
- if(officeAuto&&!officeMeeting&&!officeReplayActive&&officeAgents.every(v=>officeMotion[v.id].seated)&&(officeEventQueue.length||officeVisualTime>=officeAutoNext))officeAutoStart(officeEventQueue.shift()||null);
+ if(officeAuto&&!officeMeeting&&!officeReplayActive&&officeAgents.every(v=>officeMotion[v.id].seated)&&(officeEventQueue.length||(mode!=='server'&&officeVisualTime>=officeAutoNext)))officeAutoStart(officeEventQueue.shift()||null);
 }
 function officeSetMeeting(active){
  officeAutoConversation=null;officeAutoNext=officeVisualTime+10000;officeMeeting=active;officeReplayActive=false;officeAnimating=true;
@@ -1536,6 +1537,7 @@ async function refreshServerDesk() {
       showServerRows('server-daily-indicators', ['Aguardando dados.']);
       showServerRows('server-backtest', ['Aguardando experimento.']);
       showServerRows('server-quant', ['Aguardando relatório.']);
+      showServerRows('server-tasks',['Aguardando tarefas do servidor.']);
       officeReports={};officeReplay=[];officeReplayActive=false;officeContext='Nenhum pregão registrado.';renderOfficeDetails();officeControlState();
       return;
     }
@@ -1545,7 +1547,7 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal, supervisor, ml, research, universe, quality, indicators, history, dailyIndicators, backtest, quant] = await Promise.all([
+    const [agents, journal, supervisor, ml, research, universe, quality, indicators, history, dailyIndicators, backtest, quant, tasks] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
@@ -1560,6 +1562,7 @@ async function refreshServerDesk() {
       client.from('prisma_agencia_indicadores_diarios').select('*').order('day',{ascending:false}).limit(100),
       client.from('prisma_agencia_backtest_diario').select('dataset,report').order('evaluated_at',{ascending:false}).limit(1).maybeSingle(),
       client.from('prisma_agencia_estrategista').select('run_day,evaluated_at,report').order('evaluated_at',{ascending:false}).limit(1).maybeSingle(),
+      client.from('prisma_agencia_tarefas').select('id,day,sender,recipient,title,status,updated_at,evidence').eq('day',selected.day).order('updated_at',{ascending:false}).limit(50),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1680,6 +1683,24 @@ async function refreshServerDesk() {
       ...ordered.filter(s=>s.verdict!=='benchmark').slice(0,6).map(s=>s.name+' · '+(s.verdict==='rejected'?'reprovada':'candidata à pesquisa')+' · validação '+fmt(s.periods?.validation?.return_pct)+'%'),
       'Nenhuma estratégia é promovida automaticamente.']};
     else officeReports.quant={status:'Sem relatório',meta:'Rotina semanal; não há confirmação de execução neste momento.',rows:['Aguardando avaliação quantitativa.']};
+    const taskNames={supervisor:'Supervisor',research:'Pesquisador de IA',quant:'Estrategista Quantitativo',trend:'Tendência',filtered:'Tendência com filtro'};
+    const taskStatus={pending:'Na fila',running:'Em execução registrada',completed:'Concluída',blocked:'Bloqueada por evidência insuficiente',failed:'Falha registrada'};
+    const taskRows=tasks?.data||[];
+    const taskText=t=>taskNames[t.sender]+' → '+taskNames[t.recipient]+' · '+t.title+' · '+(taskStatus[t.status]||t.status)+' · '+stamp(t.updated_at)+(t.evidence?.reason?' · '+t.evidence.reason:'')+(t.evidence?.decision?' · '+t.evidence.decision:'');
+    showServerRows('server-tasks',tasks?.error?['Coordenação indisponível.']:taskRows.length?taskRows.map(taskText):['Nenhuma tarefa registrada para o pregão selecionado.']);
+    if(officeTaskDay!==selected.day){officeTaskDay=selected.day;officeTaskBaseline=false;officeTaskSeen.clear();}
+    if(!tasks?.error){
+      for(const t of [...taskRows].reverse()){
+        const key=t.status+'|'+t.updated_at;
+        if(officeTaskBaseline&&officeTaskSeen.get(t.id)!==key&&t.sender!==t.recipient){
+          officeEventQueue.push({id:t.sender,pair:[t.sender,t.recipient],name:taskNames[t.sender]+' → '+taskNames[t.recipient],stamp:stamp(t.updated_at),message:t.title+' · '+(taskStatus[t.status]||t.status)});
+          if(officeEventQueue.length>6)officeEventQueue.shift();
+        }
+        officeTaskSeen.set(t.id,key);
+        for(const id of [t.sender,t.recipient])if(officeReports[id])officeReports[id].rows.push('Tarefa HQ: '+taskText(t));
+      }
+      officeTaskBaseline=true;
+    }
     renderOfficeDetails();
     officeIngestEvents(selected,journal.data,sup,research.error?null:research.data,quant.error?null:quant.data,stamp);
     drawOffice();
