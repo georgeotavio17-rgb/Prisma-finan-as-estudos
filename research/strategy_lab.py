@@ -11,9 +11,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, accuracy_score, roc_auc_score
 from xgboost import XGBClassifier
 
-VERSION = 'research-v1'
+VERSION = 'research-v2'
 
-def evaluate(rows):
+def evaluate(rows, use_technical=False):
     clean = []
     seen = set()
     for r in rows:
@@ -24,6 +24,10 @@ def evaluate(rows):
         x = np.asarray(r['features'], dtype=float)
         if x.shape != (8,) or not np.isfinite(x).all() or r.get('target') not in (0, 1):
             continue
+        if use_technical:
+            extra=np.asarray(r.get('technical'),dtype=float)
+            if extra.shape!=(6,) or not np.isfinite(extra).all(): continue
+            x=np.concatenate((x,extra))
         pnl = int(r['net_pnl'])
         if (pnl > 0) != bool(r['target']):
             raise ValueError('Inconsistent target and net P&L')
@@ -64,6 +68,15 @@ def evaluate(rows):
     report['note']='Candidate selected only on validation Brier; untouched test reported separately. No live orders, no automatic promotion. Fixed-horizon hypothetical P&L is not a portfolio backtest.'
     return report
 
+def compare(rows):
+    main=evaluate(rows)
+    paired=[]
+    for r in rows:
+        t=np.asarray(r.get('technical'),dtype=float)
+        if t.shape==(6,) and np.isfinite(t).all(): paired.append(r)
+    main['technical_experiment']={'samples':len(paired),'original':evaluate(paired),'augmented':evaluate(paired,True)}
+    return main
+
 if __name__=='__main__':
     with open(sys.argv[1],encoding='utf-8') as f: data=json.load(f)
-    print(json.dumps(evaluate(data),allow_nan=False,ensure_ascii=False))
+    print(json.dumps(compare(data),allow_nan=False,ensure_ascii=False))
