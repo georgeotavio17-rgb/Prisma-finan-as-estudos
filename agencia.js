@@ -442,6 +442,7 @@ agency.innerHTML = `
       <small>O servidor acompanha o mercado com o Prisma fechado. Os agentes começam cada sessão com o mesmo saldo fictício. Execução estimada pela próxima cotação válida da brapi, com taxa de 0,1% e ajuste adverso de 0,05%.</small>
     </div>
   </div>
+  <div class="card"><h2>Agente Supervisor</h2><p>Auditoria independente · capital fictício · atualização a cada 5 minutos durante o horário programado.</p><ul id="agency-server-supervisor" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Histórico de até 30 pregões encerrados sem posições ou ordens pendentes. Fator de lucro calculado apenas sobre operações V3 encerradas em pregões finalizados; resultados não garantem ganhos futuros.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
 <div id="agency-live" hidden>
@@ -1284,6 +1285,7 @@ async function refreshServerDesk() {
       selector.disabled = true;
       showServerRows('server-agents', ['Tendência · Aguardando pregão', 'Tendência com filtro · Aguardando pregão']);
       showServerRows('server-journal', ['Nenhuma decisão registrada.']);
+      showServerRows('server-supervisor', ['Aguardando o primeiro relatório.']);
       return;
     }
     selector.disabled = false;
@@ -1292,11 +1294,12 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal] = await Promise.all([
+    const [agents, journal, supervisor] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
         .eq('day', selected.day).order('id', {ascending:false}).limit(150),
+      client.from('prisma_agencia_supervisor').select('strategy,evaluated_at,daily_marked_pnl,daily_drawdown,historical_sessions,historical_pnl,historical_trades,historical_wins,v3_trades,v3_gain,v3_loss,profit_factor,alerts,recommendation,open_position').eq('day',selected.day).order('strategy',{ascending:false}),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1322,6 +1325,15 @@ async function refreshServerDesk() {
       return label(agent.strategy) + ' · Resultado ' + money(agent.equity - initialCash) +
         ' · Maior queda ' + money(agent.drawdown) + ' · ' + agent.closed + ' encerradas, ' +
         agent.wins + ' com lucro' + position + pending;
+    }));
+    showServerRows('server-supervisor', supervisor.error ? ['Relatório indisponível; os agentes continuam independentes.'] : !supervisor.data?.length ? ['Aguardando avaliação.'] : supervisor.data.flatMap(report => {
+      const rate = report.historical_trades ? (100 * report.historical_wins / report.historical_trades).toFixed(1) + '%' : 'sem operações';
+      const factor = report.profit_factor == null ? (report.v3_gain > 0 ? 'sem perdas observadas' : 'indisponível') : Number(report.profit_factor).toFixed(2);
+      return [label(report.strategy) + ' · ' + report.recommendation,
+        'Resultado diário estimado: ' + money(report.daily_marked_pnl) + (report.open_position ? ' (inclui posição aberta)' : '') + ' · Maior queda: ' + money(report.daily_drawdown),
+        'Histórico: ' + money(report.historical_pnl) + ' · ' + report.historical_sessions + ' pregões · ' + report.historical_trades + ' operações · Acertos: ' + rate,
+        'V3: ' + report.v3_trades + ' operações · Fator de lucro: ' + factor + ' · Avaliado às ' + quoteClock.format(Date.parse(report.evaluated_at)),
+        ...(report.alerts || []).map(alert => 'Atenção: ' + alert)];
     }));
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
