@@ -443,6 +443,7 @@ agency.innerHTML = `
     </div>
   </div>
   <div class="card"><h2>Agente Supervisor</h2><p>Auditoria independente · capital fictício · atualização a cada 5 minutos durante o horário programado.</p><ul id="agency-server-supervisor" aria-live="polite"><li>Aguardando relatório.</li></ul><small>Histórico de até 30 pregões encerrados sem posições ou ordens pendentes. Fator de lucro calculado apenas sobre operações V3 encerradas em pregões finalizados; resultados não garantem ganhos futuros.</small></div>
+  <div class="card"><h2>Laboratório de Aprendizado de Máquina</h2><p>Previsões experimentais de retorno positivo após custos, horizonte de 15 minutos. Não enviam ordens.</p><ul id="agency-server-ml" aria-live="polite"><li>Aguardando coleta.</li></ul><small>Treinamento regularizado e validação em dias posteriores, com referência de probabilidade constante. Resultados experimentais não representam rentabilidade.</small></div>
   <div class="card"><h2>Diário do servidor</h2><ol class="agency-log" id="agency-server-journal"></ol></div>
 </div>
 <div id="agency-live" hidden>
@@ -1286,6 +1287,7 @@ async function refreshServerDesk() {
       showServerRows('server-agents', ['Tendência · Aguardando pregão', 'Tendência com filtro · Aguardando pregão']);
       showServerRows('server-journal', ['Nenhuma decisão registrada.']);
       showServerRows('server-supervisor', ['Aguardando o primeiro relatório.']);
+      showServerRows('server-ml', ['Aguardando coleta.']);
       return;
     }
     selector.disabled = false;
@@ -1294,12 +1296,13 @@ async function refreshServerDesk() {
       new Option(serverDayFormat.format(new Date(session.day + 'T12:00:00Z')), session.day)));
     selector.value = selected.day;
 
-    const [agents, journal, supervisor] = await Promise.all([
+    const [agents, journal, supervisor, ml] = await Promise.all([
       client.from('prisma_agencia_agentes').select('strategy,equity,drawdown,closed,wins,position_code,pending_side, pending_code')
         .eq('day', selected.day).order('strategy', {ascending:false}),
       client.from('prisma_agencia_diario').select('strategy,quote_at,message')
         .eq('day', selected.day).order('id', {ascending:false}).limit(150),
       client.from('prisma_agencia_supervisor').select('strategy,evaluated_at,daily_marked_pnl,daily_drawdown,historical_sessions,historical_pnl,historical_trades,historical_wins,v3_trades,v3_gain,v3_loss,profit_factor,alerts,recommendation,open_position').eq('day',selected.day).order('strategy',{ascending:false}),
+      client.from('prisma_agencia_ml').select('*').eq('day',selected.day).maybeSingle(),
     ]);
     if (agents.error || journal.error) throw agents.error || journal.error;
     if (mode !== 'server' || appView.classList.contains('hidden')) return;
@@ -1335,6 +1338,14 @@ async function refreshServerDesk() {
         'V3: ' + report.v3_trades + ' operações · Fator de lucro: ' + factor + ' · Avaliado às ' + quoteClock.format(Date.parse(report.evaluated_at)),
         ...(report.alerts || []).map(alert => 'Atenção: ' + alert)];
     }));
+    const model = ml.data;
+    showServerRows('server-ml', ml.error ? ['Laboratório indisponível.'] : !model ? ['Sem relatório para este pregão.'] : [
+      model.model_status === 'collecting' ? 'Coletando dados: ainda não há modelo treinado.' : model.model_status === 'shadow_validated' ? 'Modelo experimental superou a referência nesta validação; sem autorização para operar.' : 'Modelo experimental não superou a referência.',
+      model.samples + ' amostras · ' + model.labeled + ' rotuladas · ' + model.expired + ' expiradas',
+      'Treino: ' + model.training_samples + ' · Validação: ' + model.validation_samples,
+      ...(model.brier == null ? [] : ['Brier: ' + Number(model.brier).toFixed(4) + ' · Referência: ' + Number(model.baseline_brier).toFixed(4) + ' · Acurácia: ' + (100*model.accuracy).toFixed(1) + '%']),
+      ...(model.latest_predictions || []).map(p => p.code + ' · ' + (p.probability == null ? 'Amostra sem previsão' : 'Probabilidade experimental: ' + (100*p.probability).toFixed(1) + '%') + ' · ' + (p.status === 'labeled' ? 'rótulo registrado' : p.status === 'expired' ? 'dados insuficientes' : 'aguardando desfecho'))
+    ]);
     showServerRows('server-journal', journal.data.length ? journal.data.map(entry =>
       quoteClock.format(Date.parse(entry.quote_at)) + ' · ' + label(entry.strategy) + ' · ' + entry.message)
       : ['Nenhum sinal de entrada ou saída registrado nesta sessão.']);
